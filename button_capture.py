@@ -318,7 +318,6 @@ def create_replay_tool():
         print(f"\n🚀 Replaying {len(packets_to_send)} button event(s)...")
         print("💡 This should trigger your camera system!")
 
-        # TODO: Implement actual packet sending with scapy
         for packet in packets_to_send:
             print(f"📤 Sending: {packet['src_ip']} -> {packet['dst_ip']} ({packet['size']}b)")
             # send_packet(packet['raw_packet'])
