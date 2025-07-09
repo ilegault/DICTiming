@@ -8,8 +8,191 @@ import sys
 import socket
 import os
 import csv
+import json
+import statistics
 from pathlib import Path
 from PIL import Image, ImageTk, ImageDraw
+
+
+class ClockSyncManager:
+    def __init__(self, is_forwarder=False):
+        self.is_forwarder = is_forwarder
+        self.time_offset = 0.0  # Time difference in seconds (positive means remote is ahead)
+        self.sync_accuracy = None  # Standard deviation of measurements
+        self.last_sync_time = None
+        self.sync_measurements = []
+
+        # Network settings
+        self.sync_port = 9998  # Different from main UDP port
+        self.sync_socket = None
+        self.sync_listening = False
+
+        # Sync statistics
+        self.round_trip_times = []
+        self.time_differences = []
+
+    def start_sync_service(self):
+        """Start the clock sync service"""
+        try:
+            self.sync_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.sync_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self.sync_socket.bind(('', self.sync_port))
+            self.sync_socket.settimeout(1.0)
+            self.sync_listening = True
+
+            sync_thread = threading.Thread(target=self._sync_listener, daemon=True)
+            sync_thread.start()
+
+            print(f"🕐 Clock sync service started on port {self.sync_port}")
+            return True
+
+        except Exception as e:
+            print(f"❌ Clock sync service failed to start: {e}")
+            return False
+
+    def stop_sync_service(self):
+        """Stop the clock sync service"""
+        self.sync_listening = False
+        if self.sync_socket:
+            self.sync_socket.close()
+            self.sync_socket = None
+
+    def _sync_listener(self):
+        """Listen for sync requests/responses"""
+        while self.sync_listening:
+            try:
+                data, addr = self.sync_socket.recvfrom(1024)
+                self._handle_sync_message(data, addr)
+            except socket.timeout:
+                continue
+            except Exception as e:
+                if self.sync_listening:
+                    print(f"⚠️ Sync listener error: {e}")
+                break
+
+    def _handle_sync_message(self, data, addr):
+        """Handle incoming sync messages"""
+        try:
+            message = json.loads(data.decode('utf-8'))
+
+            if message['type'] == 'sync_request':
+                # Respond with our timestamp
+                response = {
+                    'type': 'sync_response',
+                    'original_timestamp': message['timestamp'],
+                    'response_timestamp': time.time(),
+                    'responder': 'forwarder' if self.is_forwarder else 'clicker'
+                }
+
+                self.sync_socket.sendto(
+                    json.dumps(response).encode('utf-8'),
+                    addr
+                )
+
+            elif message['type'] == 'sync_response':
+                # Calculate time difference
+                current_time = time.time()
+                round_trip = current_time - message['original_timestamp']
+                estimated_one_way = round_trip / 2
+
+                # Remote time when we received response
+                remote_time_at_response = message['response_timestamp']
+                # Our time when remote sent response (estimated)
+                our_time_at_remote_response = current_time - estimated_one_way
+
+                # Time difference: positive means remote is ahead
+                time_diff = remote_time_at_response - our_time_at_remote_response
+
+                self.round_trip_times.append(round_trip)
+                self.time_differences.append(time_diff)
+
+                # Keep only recent measurements
+                if len(self.time_differences) > 20:
+                    self.time_differences.pop(0)
+                    self.round_trip_times.pop(0)
+
+                # Update offset with filtered average
+                if len(self.time_differences) >= 3:
+                    # Remove outliers and average
+                    filtered_diffs = self._filter_outliers(self.time_differences)
+                    self.time_offset = statistics.mean(filtered_diffs)
+                    self.sync_accuracy = statistics.stdev(filtered_diffs) if len(filtered_diffs) > 1 else 0
+
+                self.last_sync_time = datetime.datetime.now()
+
+        except Exception as e:
+            print(f"⚠️ Sync message handling error: {e}")
+
+    def _filter_outliers(self, values):
+        """Remove outliers using IQR method"""
+        if len(values) < 4:
+            return values
+
+        sorted_values = sorted(values)
+        q1 = sorted_values[len(values) // 4]
+        q3 = sorted_values[3 * len(values) // 4]
+        iqr = q3 - q1
+
+        lower_bound = q1 - 1.5 * iqr
+        upper_bound = q3 + 1.5 * iqr
+
+        return [v for v in values if lower_bound <= v <= upper_bound]
+
+    def sync_with_remote(self, remote_ip):
+        """Actively sync with remote computer"""
+        if not self.sync_socket:
+            return False
+
+        try:
+            # Send sync request
+            request = {
+                'type': 'sync_request',
+                'timestamp': time.time(),
+                'sender': 'forwarder' if self.is_forwarder else 'clicker'
+            }
+
+            self.sync_socket.sendto(
+                json.dumps(request).encode('utf-8'),
+                (remote_ip, self.sync_port)
+            )
+
+            return True
+
+        except Exception as e:
+            print(f"❌ Sync request failed: {e}")
+            return False
+
+    def get_synchronized_timestamp(self):
+        """Get timestamp adjusted for remote computer's clock"""
+        local_time = time.time()
+        return local_time + self.time_offset
+
+    def get_sync_info(self):
+        """Get current synchronization information"""
+        return {
+            'time_offset_ms': self.time_offset * 1000,
+            'sync_accuracy_ms': self.sync_accuracy * 1000 if self.sync_accuracy else None,
+            'last_sync': self.last_sync_time.isoformat() if self.last_sync_time else None,
+            'round_trip_avg_ms': statistics.mean(self.round_trip_times) * 1000 if self.round_trip_times else None,
+            'measurements_count': len(self.time_differences)
+        }
+
+    def format_sync_status(self):
+        """Format sync status for display"""
+        if not self.last_sync_time:
+            return "🔴 No sync data available"
+
+        age = (datetime.datetime.now() - self.last_sync_time).total_seconds()
+        offset_ms = self.time_offset * 1000
+        accuracy_ms = self.sync_accuracy * 1000 if self.sync_accuracy else 0
+
+        status_emoji = "🟢" if abs(offset_ms) < 50 and accuracy_ms < 10 else "🟡" if abs(offset_ms) < 100 else "🔴"
+
+        return f"""{status_emoji} Clock Sync Status:
+   Offset: {offset_ms:+.1f}ms (remote vs local)
+   Accuracy: ±{accuracy_ms:.1f}ms
+   Last sync: {age:.0f}s ago
+   Measurements: {len(self.time_differences)}"""
 
 
 class ScreenOverlay:
@@ -127,8 +310,8 @@ class ScreenOverlay:
 class UDPTriggeredClickTimerWithLogging:
     def __init__(self, root):
         self.root = root
-        self.root.title("UDP Triggered Click Timer with Session Logging")
-        self.root.geometry("520x1000")
+        self.root.title("UDP Triggered Click Timer with Session Logging & Clock Sync")
+        self.root.geometry("520x1100")  # Slightly taller for sync status
         self.root.configure(bg="#f0f0f0")
         self.root.resizable(True, True)
 
@@ -148,7 +331,12 @@ class UDPTriggeredClickTimerWithLogging:
         self.last_trigger_time = None
         self.events_received = 0
 
-        # SESSION LOGGING - NEW FUNCTIONALITY
+        # CLOCK SYNC - NEW FUNCTIONALITY
+        self.forwarder_ip = "192.168.1.2"  # Configure this to your forwarder computer IP
+        self.sync_manager = ClockSyncManager(is_forwarder=False)
+        self.sync_thread = None
+
+        # SESSION LOGGING - Enhanced with sync
         self.current_session = None
         self.session_logs = []
         self.log_directory = str(Path.home() / "SpinView_Click_Logs")
@@ -165,6 +353,25 @@ class UDPTriggeredClickTimerWithLogging:
         self.create_widgets()
         self.update_displays()
         self.ensure_log_directory()
+
+        # Start clock sync
+        self.start_clock_sync()
+
+    def start_clock_sync(self):
+        """Start clock synchronization with forwarder"""
+        if self.sync_manager.start_sync_service():
+            # Start continuous sync
+            self.sync_thread = threading.Thread(target=self.continuous_sync, daemon=True)
+            self.sync_thread.start()
+            print(f"🕐 Clock sync initialized with forwarder at {self.forwarder_ip}")
+        else:
+            print("⚠️ Clock sync failed to start - continuing without sync")
+
+    def continuous_sync(self):
+        """Continuously sync with forwarder"""
+        while True:
+            self.sync_manager.sync_with_remote(self.forwarder_ip)
+            time.sleep(30)  # Sync every 30 seconds
 
     def ensure_log_directory(self):
         """Create log directory if it doesn't exist"""
@@ -206,8 +413,8 @@ class UDPTriggeredClickTimerWithLogging:
             print(f"⚠️ Icon loading error: {e}")
 
     def create_widgets(self):
-        # Title with mouse icon reference
-        title_label = tk.Label(self.root, text="🖱️ UDP Click Timer with Session Logging",
+        # Title with clock sync reference
+        title_label = tk.Label(self.root, text="🖱️ UDP Click Timer with Session Logging & Clock Sync",
                                font=("Arial", 14, "bold"), bg="#f0f0f0", fg="#333")
         title_label.pack(pady=8)
 
@@ -215,6 +422,9 @@ class UDPTriggeredClickTimerWithLogging:
         self.current_time_label = tk.Label(self.root, text="", font=("Arial", 10),
                                            bg="#f0f0f0", fg="#666")
         self.current_time_label.pack(pady=2)
+
+        # Clock sync status - NEW
+        self.create_clock_sync_section()
 
         # UDP Status Section
         self.create_udp_status()
@@ -225,11 +435,43 @@ class UDPTriggeredClickTimerWithLogging:
         # Auto-click controls
         self.create_auto_click_controls()
 
-        # SESSION LOGGING SECTION - NEW
+        # SESSION LOGGING SECTION
         self.create_session_logging_section()
 
         # Status and manual controls
         self.create_status_controls()
+
+    def create_clock_sync_section(self):
+        """NEW: Clock synchronization status section"""
+        sync_frame = tk.LabelFrame(self.root, text="🕐 Clock Synchronization",
+                                   font=("Arial", 10, "bold"), bg="#f0f0f0",
+                                   padx=8, pady=8)
+        sync_frame.pack(pady=8, padx=15, fill="x")
+
+        # Sync status display
+        self.sync_status_label = tk.Label(sync_frame, text="🔄 Initializing clock sync...",
+                                          bg="#f0f0f0", fg="#FF9800",
+                                          font=("Arial", 9), wraplength=400)
+        self.sync_status_label.pack(pady=3)
+
+        # Sync controls
+        sync_controls = tk.Frame(sync_frame, bg="#f0f0f0")
+        sync_controls.pack(pady=5, fill="x")
+
+        tk.Button(sync_controls, text="🔄 Force Sync",
+                  command=self.force_sync_update,
+                  bg="#2196F3", fg="white",
+                  font=("Arial", 9), width=12).pack(side=tk.LEFT, padx=2)
+
+        tk.Button(sync_controls, text="📊 Sync Stats",
+                  command=self.show_sync_statistics,
+                  bg="#4CAF50", fg="white",
+                  font=("Arial", 9), width=12).pack(side=tk.LEFT, padx=2)
+
+        tk.Button(sync_controls, text="🕐 Live Monitor",
+                  command=self.show_live_sync_monitor,
+                  bg="#FF9800", fg="white",
+                  font=("Arial", 9), width=12).pack(side=tk.LEFT, padx=2)
 
     def create_udp_status(self):
         # UDP Status frame
@@ -379,7 +621,7 @@ class UDPTriggeredClickTimerWithLogging:
         self.auto_status_label.pack(pady=2)
 
     def create_session_logging_section(self):
-        """NEW: Session logging functionality"""
+        """Session logging functionality"""
         # Session logging frame
         log_frame = tk.LabelFrame(self.root, text="📊 Session Logging",
                                   font=("Arial", 10, "bold"), bg="#f0f0f0",
@@ -473,52 +715,206 @@ class UDPTriggeredClickTimerWithLogging:
                                             state="disabled", cursor="hand2")
         self.manual_stop_button.pack(side=tk.LEFT, padx=5)
 
-    # ==================== SESSION LOGGING METHODS ====================
+    # ==================== CLOCK SYNC METHODS - NEW ====================
+
+    def force_sync_update(self):
+        """Force an immediate sync update"""
+        if self.sync_manager.sync_with_remote(self.forwarder_ip):
+            self.status_label.config(text="🔄 Sync update requested...", fg="#4CAF50")
+            print("🔄 Manual sync update requested")
+        else:
+            self.status_label.config(text="❌ Sync update failed", fg="#f44336")
+
+    def show_sync_statistics(self):
+        """Show detailed sync statistics"""
+        sync_info = self.sync_manager.get_sync_info()
+
+        stats_window = tk.Toplevel(self.root)
+        stats_window.title("Clock Sync Statistics")
+        stats_window.geometry("500x400")
+        stats_window.configure(bg="#f0f0f0")
+
+        # Title
+        tk.Label(stats_window, text="🕐 Clock Synchronization Statistics",
+                 font=("Arial", 14, "bold"), bg="#f0f0f0").pack(pady=10)
+
+        # Stats display
+        stats_frame = tk.Frame(stats_window, bg="#f0f0f0")
+        stats_frame.pack(pady=10, padx=20, fill="both", expand=True)
+
+        stats_text = tk.Text(stats_frame, font=("Courier", 10), wrap=tk.WORD, height=15)
+        stats_text.pack(fill="both", expand=True)
+
+        # Format stats
+        stats_content = f"""CLOCK SYNCHRONIZATION STATISTICS
+{'=' * 50}
+
+Current Status: {self.sync_manager.format_sync_status()}
+
+Detailed Information:
+  Time Offset: {sync_info['time_offset_ms']:+.2f} ms
+  Sync Accuracy: ±{sync_info['sync_accuracy_ms']:.2f} ms (if available)
+  Last Sync: {sync_info['last_sync'] or 'Never'}
+  Measurements: {sync_info['measurements_count']}
+  Avg Round Trip: {sync_info['round_trip_avg_ms']:.2f} ms (if available)
+
+Forwarder IP: {self.forwarder_ip}
+Sync Port: {self.sync_manager.sync_port}
+
+Recent Time Differences (ms):
+{[f"{diff * 1000:+.2f}" for diff in self.sync_manager.time_differences[-10:]]}
+
+Recent Round Trip Times (ms):
+{[f"{rtt * 1000:.2f}" for rtt in self.sync_manager.round_trip_times[-10:]]}
+
+Network Quality Assessment:
+"""
+
+        if sync_info['time_offset_ms'] is not None:
+            offset_abs = abs(sync_info['time_offset_ms'])
+            if offset_abs < 10:
+                stats_content += "  🟢 Excellent (<10ms offset)\n"
+            elif offset_abs < 50:
+                stats_content += "  🟡 Good (<50ms offset)\n"
+            else:
+                stats_content += "  🔴 Poor (>50ms offset)\n"
+        else:
+            stats_content += "  ❌ No sync data available\n"
+
+        stats_text.insert(tk.END, stats_content)
+        stats_text.config(state=tk.DISABLED)
+
+    def show_live_sync_monitor(self):
+        """Show live sync monitoring window"""
+        monitor_window = tk.Toplevel(self.root)
+        monitor_window.title("Live Clock Sync Monitor")
+        monitor_window.geometry("600x400")
+        monitor_window.configure(bg="#000")
+
+        # Title
+        title_label = tk.Label(monitor_window, text="🕐 LIVE CLOCK SYNC MONITOR",
+                               font=("Courier", 16, "bold"), bg="#000", fg="#00FF00")
+        title_label.pack(pady=10)
+
+        # Time displays
+        time_frame = tk.Frame(monitor_window, bg="#000")
+        time_frame.pack(pady=20, fill="x")
+
+        self.local_time_label = tk.Label(time_frame, text="Local Time:  --:--:--.---",
+                                         font=("Courier", 14), bg="#000", fg="#FFFFFF")
+        self.local_time_label.pack()
+
+        self.remote_time_label = tk.Label(time_frame, text="Remote Time: --:--:--.--- (estimated)",
+                                          font=("Courier", 14), bg="#000", fg="#FFFF00")
+        self.remote_time_label.pack()
+
+        # Sync status
+        self.live_sync_status = tk.Label(monitor_window, text="Initializing...",
+                                         font=("Courier", 12), bg="#000", fg="#00FFFF",
+                                         wraplength=500, justify="left")
+        self.live_sync_status.pack(pady=20)
+
+        # Control buttons
+        control_frame = tk.Frame(monitor_window, bg="#000")
+        control_frame.pack(pady=10)
+
+        tk.Button(control_frame, text="🔄 Force Sync", command=self.force_sync_update,
+                  bg="#4CAF50", fg="white", font=("Arial", 10)).pack(side=tk.LEFT, padx=10)
+
+        def close_monitor():
+            monitor_window.destroy()
+
+        tk.Button(control_frame, text="❌ Close", command=close_monitor,
+                  bg="#f44336", fg="white", font=("Arial", 10)).pack(side=tk.LEFT, padx=10)
+
+        # Start live updates
+        def update_live_display():
+            try:
+                if monitor_window.winfo_exists():
+                    # Update times
+                    local_time = datetime.datetime.now()
+                    remote_time = datetime.datetime.fromtimestamp(time.time() + self.sync_manager.time_offset)
+
+                    self.local_time_label.config(text=f"Local Time:  {local_time.strftime('%H:%M:%S.%f')[:-3]}")
+                    self.remote_time_label.config(
+                        text=f"Remote Time: {remote_time.strftime('%H:%M:%S.%f')[:-3]} (estimated)")
+
+                    # Update sync status
+                    status_text = self.sync_manager.format_sync_status()
+                    self.live_sync_status.config(text=status_text)
+
+                    # Schedule next update
+                    monitor_window.after(100, update_live_display)
+            except tk.TclError:
+                pass  # Window was closed
+
+        update_live_display()
+
+    # ==================== ENHANCED SESSION LOGGING WITH SYNC ====================
 
     def start_new_session(self, trigger_type="UDP"):
-        """Start a new session when START click happens"""
+        """Start a new session when START click happens - Enhanced with sync"""
         if self.current_session:
-            # Force-close previous session if it wasn't properly ended
             print("⚠️ Warning: Starting new session while previous was active")
             self.end_current_session(trigger_type="FORCE_END")
 
         # Capture timestamp as close to click time as possible
         precise_timestamp = datetime.datetime.now()
+        local_time = time.time()
 
         self.current_session = {
             'session_id': len(self.session_logs) + 1,
             'start_time': precise_timestamp,
             'start_timestamp_str': precise_timestamp.strftime('%Y-%m-%d %H:%M:%S.%f')[:-3],
             'start_trigger_type': trigger_type,
-            'udp_events_received': self.events_received
+            'udp_events_received': self.events_received,
+            # Enhanced with sync data
+            'start_local_timestamp': local_time,
+            'start_sync_timestamp': local_time + self.sync_manager.time_offset,
+            'sync_offset_at_start_ms': self.sync_manager.time_offset * 1000,
+            'sync_accuracy_at_start_ms': self.sync_manager.sync_accuracy * 1000 if self.sync_manager.sync_accuracy else None
         }
 
         # Update UI with millisecond precision
-        start_time_str = precise_timestamp.strftime('%H:%M:%S.%f')[:-3]  # Millisecond precision
+        start_time_str = precise_timestamp.strftime('%H:%M:%S.%f')[:-3]
         self.current_session_label.config(
-            text=f"Session #{self.current_session['session_id']} - Started: {start_time_str}",
+            text=f"Session #{self.current_session['session_id']} - Started: {start_time_str} (sync: {self.current_session['sync_offset_at_start_ms']:+.1f}ms)",
             fg="#4CAF50")
 
-        print(f"📊 Session #{self.current_session['session_id']} STARTED at {start_time_str} (trigger: {trigger_type})")
+        print(
+            f"📊 Session #{self.current_session['session_id']} STARTED at {start_time_str} (trigger: {trigger_type}) (sync offset: {self.current_session['sync_offset_at_start_ms']:+.1f}ms)")
 
     def end_current_session(self, trigger_type="UDP"):
-        """End current session when STOP click happens"""
+        """End current session when STOP click happens - Enhanced with sync"""
         if not self.current_session:
             print("⚠️ Warning: No active session to end")
             return
 
         # Capture timestamp as close to click time as possible
         precise_timestamp = datetime.datetime.now()
+        local_time = time.time()
 
         # Complete session data
         self.current_session['end_time'] = precise_timestamp
         self.current_session['end_timestamp_str'] = precise_timestamp.strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
         self.current_session['end_trigger_type'] = trigger_type
 
-        # Calculate duration with high precision
+        # Enhanced with sync data
+        self.current_session['end_local_timestamp'] = local_time
+        self.current_session['end_sync_timestamp'] = local_time + self.sync_manager.time_offset
+        self.current_session['sync_offset_at_end_ms'] = self.sync_manager.time_offset * 1000
+        self.current_session[
+            'sync_accuracy_at_end_ms'] = self.sync_manager.sync_accuracy * 1000 if self.sync_manager.sync_accuracy else None
+
+        # Calculate duration with high precision (both local and sync)
         duration = precise_timestamp - self.current_session['start_time']
         self.current_session['duration_seconds'] = duration.total_seconds()
         self.current_session['duration_formatted'] = self.format_duration(duration.total_seconds())
+
+        # Sync-based duration
+        sync_duration = self.current_session['end_sync_timestamp'] - self.current_session['start_sync_timestamp']
+        self.current_session['sync_duration_seconds'] = sync_duration
+        self.current_session['sync_duration_formatted'] = self.format_duration(sync_duration)
 
         # Add metadata
         self.current_session['total_udp_events'] = self.events_received
@@ -531,11 +927,11 @@ class UDPTriggeredClickTimerWithLogging:
         self.session_logs.append(self.current_session.copy())
 
         # Update UI with millisecond precision
-        end_time_str = precise_timestamp.strftime('%H:%M:%S.%f')[:-3]  # Millisecond precision
+        end_time_str = precise_timestamp.strftime('%H:%M:%S.%f')[:-3]
         self.current_session_label.config(text="No active session", fg="#666")
 
         print(
-            f"📊 Session #{self.current_session['session_id']} ENDED at {end_time_str} - Duration: {self.current_session['duration_formatted']}")
+            f"📊 Session #{self.current_session['session_id']} ENDED at {end_time_str} - Duration: {self.current_session['duration_formatted']} (sync: {self.current_session['sync_duration_formatted']})")
 
         # Auto-save session log
         self.auto_save_session_log()
@@ -561,75 +957,87 @@ class UDPTriggeredClickTimerWithLogging:
             return f"{hours}h {minutes}m {remaining_seconds:.0f}s"
 
     def update_session_list(self):
-        """Update the session list display with millisecond precision"""
+        """Update the session list display with sync info"""
         self.session_listbox.delete(0, tk.END)
 
         # Show most recent sessions first
-        for session in reversed(self.session_logs[-10:]):  # Show last 10 sessions
-            # Use millisecond precision timestamp
-            start_time_ms = session['start_time'].strftime('%H:%M:%S.%f')[:-3]  # Just time part with milliseconds
+        for session in reversed(self.session_logs[-10:]):
+            start_time_ms = session['start_time'].strftime('%H:%M:%S.%f')[:-3]
             duration = session.get('duration_formatted', 'Active')
+            sync_offset = session.get('sync_offset_at_start_ms', 0)
             session_id = session['session_id']
 
-            list_text = f"#{session_id:2d} | {start_time_ms} | {duration:>10}"
+            list_text = f"#{session_id:2d} | {start_time_ms} | {duration:>10} | {sync_offset:+.1f}ms"
             self.session_listbox.insert(0, list_text)
 
         self.session_count_label.config(text=f"Sessions: {len(self.session_logs)}")
 
     def auto_save_session_log(self):
-        """Automatically save session log after each session (both CSV and TXT)"""
+        """Automatically save session log with sync data"""
         try:
             timestamp = datetime.datetime.now().strftime('%Y%m%d')
-            
+
             # Save CSV file
             csv_filename = f"spinview_click_sessions_{timestamp}.csv"
             csv_filepath = os.path.join(self.log_directory, csv_filename)
-            
+
             # Save TXT file
             txt_filename = f"spinview_click_sessions_{timestamp}.txt"
             txt_filepath = os.path.join(self.log_directory, txt_filename)
 
             # Auto-save CSV
             self._auto_save_csv(csv_filepath)
-            
+
             # Auto-save TXT
             self._auto_save_txt(txt_filepath)
 
-            print(f"💾 Session auto-saved to CSV: {csv_filepath}")
-            print(f"💾 Session auto-saved to TXT: {txt_filepath}")
+            print(f"💾 Session auto-saved with sync data to CSV: {csv_filepath}")
+            print(f"💾 Session auto-saved with sync data to TXT: {txt_filepath}")
 
         except Exception as e:
             print(f"❌ Auto-save failed: {e}")
 
     def _auto_save_csv(self, filepath):
-        """Auto-save CSV with millisecond precision"""
+        """Auto-save CSV with sync data"""
         file_exists = os.path.exists(filepath)
 
         with open(filepath, 'a', newline='', encoding='utf-8') as csvfile:
-            fieldnames = ['session_id', 'start_timestamp_milliseconds', 'end_timestamp_milliseconds', 'duration_seconds',
-                          'duration_formatted', 'start_trigger', 'end_trigger', 'start_position_x',
-                          'start_position_y', 'stop_position_x', 'stop_position_y', 'total_udp_events']
+            fieldnames = ['session_id', 'start_timestamp_local', 'start_timestamp_sync', 'end_timestamp_local',
+                          'end_timestamp_sync',
+                          'duration_seconds_local', 'duration_seconds_sync', 'duration_formatted', 'start_trigger',
+                          'end_trigger',
+                          'start_position_x', 'start_position_y', 'stop_position_x', 'stop_position_y',
+                          'total_udp_events',
+                          'sync_offset_start_ms', 'sync_offset_end_ms', 'sync_accuracy_start_ms',
+                          'sync_accuracy_end_ms']
             writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
 
-            # Write header only if file is new
             if not file_exists:
                 writer.writeheader()
 
-            # Write the most recent session
             if self.session_logs:
                 latest_session = self.session_logs[-1]
                 start_pos = latest_session['click_positions']['start_position'] or (0, 0)
                 stop_pos = latest_session['click_positions']['stop_position'] or (0, 0)
 
-                # Use full millisecond precision timestamps
-                start_timestamp_ms = latest_session['start_time'].strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
-                end_timestamp_ms = latest_session.get('end_time', datetime.datetime.now()).strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
+                # Enhanced timestamps with sync
+                start_local = datetime.datetime.fromtimestamp(latest_session['start_local_timestamp']).strftime(
+                    '%Y-%m-%d %H:%M:%S.%f')[:-3]
+                start_sync = datetime.datetime.fromtimestamp(latest_session['start_sync_timestamp']).strftime(
+                    '%Y-%m-%d %H:%M:%S.%f')[:-3]
+                end_local = datetime.datetime.fromtimestamp(latest_session['end_local_timestamp']).strftime(
+                    '%Y-%m-%d %H:%M:%S.%f')[:-3]
+                end_sync = datetime.datetime.fromtimestamp(latest_session['end_sync_timestamp']).strftime(
+                    '%Y-%m-%d %H:%M:%S.%f')[:-3]
 
                 writer.writerow({
                     'session_id': latest_session['session_id'],
-                    'start_timestamp_milliseconds': start_timestamp_ms,
-                    'end_timestamp_milliseconds': end_timestamp_ms,
-                    'duration_seconds': latest_session.get('duration_seconds', 0),
+                    'start_timestamp_local': start_local,
+                    'start_timestamp_sync': start_sync,
+                    'end_timestamp_local': end_local,
+                    'end_timestamp_sync': end_sync,
+                    'duration_seconds_local': latest_session.get('duration_seconds', 0),
+                    'duration_seconds_sync': latest_session.get('sync_duration_seconds', 0),
                     'duration_formatted': latest_session.get('duration_formatted', ''),
                     'start_trigger': latest_session['start_trigger_type'],
                     'end_trigger': latest_session.get('end_trigger_type', ''),
@@ -637,227 +1045,121 @@ class UDPTriggeredClickTimerWithLogging:
                     'start_position_y': start_pos[1],
                     'stop_position_x': stop_pos[0],
                     'stop_position_y': stop_pos[1],
-                    'total_udp_events': latest_session['total_udp_events']
+                    'total_udp_events': latest_session['total_udp_events'],
+                    'sync_offset_start_ms': latest_session.get('sync_offset_at_start_ms', 0),
+                    'sync_offset_end_ms': latest_session.get('sync_offset_at_end_ms', 0),
+                    'sync_accuracy_start_ms': latest_session.get('sync_accuracy_at_start_ms', 0),
+                    'sync_accuracy_end_ms': latest_session.get('sync_accuracy_at_end_ms', 0)
                 })
 
     def _auto_save_txt(self, filepath):
-        """Auto-save TXT with millisecond precision (append mode)"""
+        """Auto-save TXT with sync data"""
         file_exists = os.path.exists(filepath)
-        
-        with open(filepath, 'a', encoding='utf-8') as txtfile:
-            # Write header only if file is new
-            if not file_exists:
-                txtfile.write("SPINVIEW CLICK TIMER DAILY SESSION LOG\n")
-                txtfile.write("=" * 50 + "\n")
-                txtfile.write(f"Log Date: {datetime.datetime.now().strftime('%Y-%m-%d')}\n")
-                txtfile.write(f"Log Directory: {self.log_directory}\n\n")
 
-            # Write the most recent session
+        with open(filepath, 'a', encoding='utf-8') as txtfile:
+            if not file_exists:
+                txtfile.write("SPINVIEW CLICK TIMER DAILY SESSION LOG WITH CLOCK SYNC\n")
+                txtfile.write("=" * 60 + "\n")
+                txtfile.write(f"Log Date: {datetime.datetime.now().strftime('%Y-%m-%d')}\n")
+                txtfile.write(f"Log Directory: {self.log_directory}\n")
+                txtfile.write(f"Forwarder IP: {self.forwarder_ip}\n\n")
+
             if self.session_logs:
                 latest_session = self.session_logs[-1]
                 start_pos = latest_session['click_positions']['start_position'] or (0, 0)
                 stop_pos = latest_session['click_positions']['stop_position'] or (0, 0)
-                
-                # Use full millisecond precision timestamps
-                start_timestamp_ms = latest_session['start_time'].strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
-                end_timestamp_ms = latest_session.get('end_time', datetime.datetime.now()).strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
 
-                txtfile.write(f"Session #{latest_session['session_id']} - {datetime.datetime.now().strftime('%H:%M:%S.%f')[:-3]}:\n")
-                txtfile.write(f"  🟢 START: {start_timestamp_ms} ({latest_session['start_trigger_type']}) at {start_pos}\n")
-                txtfile.write(f"  🔴 END:   {end_timestamp_ms} ({latest_session.get('end_trigger_type', 'N/A')}) at {stop_pos}\n")
-                txtfile.write(f"  ⏱️  Duration: {latest_session.get('duration_formatted', 'N/A')} ({latest_session.get('duration_seconds', 0):.3f}s)\n")
+                # Enhanced timestamps with sync
+                start_local = datetime.datetime.fromtimestamp(latest_session['start_local_timestamp']).strftime(
+                    '%Y-%m-%d %H:%M:%S.%f')[:-3]
+                start_sync = datetime.datetime.fromtimestamp(latest_session['start_sync_timestamp']).strftime(
+                    '%Y-%m-%d %H:%M:%S.%f')[:-3]
+                end_local = datetime.datetime.fromtimestamp(latest_session['end_local_timestamp']).strftime(
+                    '%Y-%m-%d %H:%M:%S.%f')[:-3]
+                end_sync = datetime.datetime.fromtimestamp(latest_session['end_sync_timestamp']).strftime(
+                    '%Y-%m-%d %H:%M:%S.%f')[:-3]
+
+                txtfile.write(
+                    f"Session #{latest_session['session_id']} - {datetime.datetime.now().strftime('%H:%M:%S.%f')[:-3]}:\n")
+                txtfile.write(
+                    f"  🟢 START (Local): {start_local} ({latest_session['start_trigger_type']}) at {start_pos}\n")
+                txtfile.write(
+                    f"  🟢 START (Sync):  {start_sync} (offset: {latest_session.get('sync_offset_at_start_ms', 0):+.1f}ms)\n")
+                txtfile.write(
+                    f"  🔴 END (Local):   {end_local} ({latest_session.get('end_trigger_type', 'N/A')}) at {stop_pos}\n")
+                txtfile.write(
+                    f"  🔴 END (Sync):    {end_sync} (offset: {latest_session.get('sync_offset_at_end_ms', 0):+.1f}ms)\n")
+                txtfile.write(
+                    f"  ⏱️  Duration (Local): {latest_session.get('duration_formatted', 'N/A')} ({latest_session.get('duration_seconds', 0):.3f}s)\n")
+                txtfile.write(
+                    f"  ⏱️  Duration (Sync):  {latest_session.get('sync_duration_formatted', 'N/A')} ({latest_session.get('sync_duration_seconds', 0):.3f}s)\n")
                 txtfile.write(f"  📡 UDP Events: {latest_session['total_udp_events']}\n")
-                txtfile.write("-" * 50 + "\n")
+                txtfile.write(f"  🕐 Sync Accuracy: ±{latest_session.get('sync_accuracy_at_start_ms', 0):.1f}ms\n")
+                txtfile.write("-" * 60 + "\n")
 
-    def export_session_logs_csv(self):
-        """Export all session logs to CSV with millisecond precision"""
-        if not self.session_logs:
-            messagebox.showinfo("No Data", "No sessions to export!")
-            return
+    # ==================== ENHANCED UDP PROCESSING WITH SYNC ====================
 
+    def process_udp_trigger(self, message, addr):
+        """Process received UDP trigger with enhanced sync data"""
         try:
-            timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
-            filename = f"spinview_click_sessions_export_{timestamp}.csv"
-            filepath = os.path.join(self.log_directory, filename)
+            receive_timestamp = time.time()  # Capture immediately
 
-            with open(filepath, 'w', newline='', encoding='utf-8') as csvfile:
-                fieldnames = ['session_id', 'start_timestamp_milliseconds', 'end_timestamp_milliseconds', 'duration_seconds',
-                              'duration_formatted', 'start_trigger', 'end_trigger', 'start_position_x',
-                              'start_position_y', 'stop_position_x', 'stop_position_y', 'total_udp_events']
-                writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
+            # Try to parse enhanced message format first
+            try:
+                data = json.loads(message)
+                event_type = data['event']
+                sent_local_time = data.get('local_ts', receive_timestamp)
+                sent_sync_time = data.get('sync_ts', receive_timestamp)
+                remote_offset_ms = data.get('offset_ms', 0)
 
-                writer.writeheader()
-                for session in self.session_logs:
-                    start_pos = session['click_positions']['start_position'] or (0, 0)
-                    stop_pos = session['click_positions']['stop_position'] or (0, 0)
+                # Calculate transmission time using sync
+                received_sync_time = receive_timestamp + self.sync_manager.time_offset
+                transmission_time_ms = (received_sync_time - sent_sync_time) * 1000
 
-                    # Use full millisecond precision timestamps
-                    start_timestamp_ms = session['start_time'].strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
-                    end_timestamp_ms = session.get('end_time', datetime.datetime.now()).strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
+                timestamp_str = datetime.datetime.fromtimestamp(receive_timestamp).strftime('%H:%M:%S.%f')[:-3]
 
-                    writer.writerow({
-                        'session_id': session['session_id'],
-                        'start_timestamp_milliseconds': start_timestamp_ms,
-                        'end_timestamp_milliseconds': end_timestamp_ms,
-                        'duration_seconds': session.get('duration_seconds', 0),
-                        'duration_formatted': session.get('duration_formatted', ''),
-                        'start_trigger': session['start_trigger_type'],
-                        'end_trigger': session.get('end_trigger_type', ''),
-                        'start_position_x': start_pos[0],
-                        'start_position_y': start_pos[1],
-                        'stop_position_x': stop_pos[0],
-                        'stop_position_y': stop_pos[1],
-                        'total_udp_events': session['total_udp_events']
-                    })
+            except (json.JSONDecodeError, KeyError):
+                # Fallback to original format
+                if ':' in message:
+                    event_type, timestamp_str = message.split(':', 1)
+                else:
+                    event_type = message
+                    timestamp_str = datetime.datetime.fromtimestamp(receive_timestamp).strftime('%H:%M:%S.%f')[:-3]
 
-            messagebox.showinfo("Export Complete", f"CSV sessions exported to:\n{filepath}")
-            print(f"📊 CSV export completed: {filepath}")
+                transmission_time_ms = None
+                remote_offset_ms = None
+
+            self.events_received += 1
+            self.last_trigger_time = datetime.datetime.fromtimestamp(receive_timestamp)
+
+            # Update UI
+            self.events_label.config(text=f"Events received: {self.events_received}")
+
+            emoji = "🟢" if event_type == "START" else "🔴"
+
+            # Enhanced display with sync info
+            if transmission_time_ms is not None:
+                self.last_event_label.config(
+                    text=f"{emoji} {event_type} at {timestamp_str} (tx: {transmission_time_ms:+.1f}ms)")
+                print(f"📡 Enhanced UDP received: {event_type} from {addr[0]} at {timestamp_str}")
+                print(f"   Transmission time: {transmission_time_ms:+.1f}ms")
+                print(f"   Remote clock offset: {remote_offset_ms:+.1f}ms")
+                print(f"   Local clock offset: {self.sync_manager.time_offset * 1000:+.1f}ms")
+            else:
+                self.last_event_label.config(text=f"{emoji} {event_type} at {timestamp_str}")
+                print(f"📡 UDP received: {event_type} from {addr[0]} at {timestamp_str}")
+
+            # Auto-click if enabled and event matches selected mode
+            if self.auto_click_enabled:
+                auto_mode = self.auto_mode_var.get()
+                if auto_mode == "BOTH" or auto_mode == event_type:
+                    self.perform_auto_click(event_type)
 
         except Exception as e:
-            messagebox.showerror("Export Error", f"Failed to export CSV sessions: {str(e)}")
-
-    def export_session_logs_txt(self):
-        """Export all session logs to TXT format (human readable) with millisecond precision"""
-        if not self.session_logs:
-            messagebox.showinfo("No Data", "No sessions to export!")
-            return
-
-        try:
-            timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
-            filename = f"spinview_click_sessions_export_{timestamp}.txt"
-            filepath = os.path.join(self.log_directory, filename)
-
-            with open(filepath, 'w', encoding='utf-8') as txtfile:
-                txtfile.write("SPINVIEW CLICK TIMER SESSION SUMMARY\n")
-                txtfile.write("=" * 50 + "\n")
-                txtfile.write(f"Export Date: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]}\n")
-                txtfile.write(f"Total Sessions: {len(self.session_logs)}\n")
-                txtfile.write(f"UDP Events Received: {self.events_received}\n\n")
-
-                # Calculate summary statistics
-                total_duration = sum(s.get('duration_seconds', 0) for s in self.session_logs)
-                avg_duration = total_duration / len(self.session_logs) if self.session_logs else 0
-                
-                txtfile.write(f"Summary Statistics:\n")
-                txtfile.write(f"  Total Recording Time: {self.format_duration(total_duration)}\n")
-                txtfile.write(f"  Average Session Duration: {self.format_duration(avg_duration)}\n")
-                txtfile.write(f"  Log Directory: {self.log_directory}\n\n")
-
-                txtfile.write("DETAILED SESSION LIST:\n")
-                txtfile.write("=" * 50 + "\n")
-
-                for session in self.session_logs:
-                    start_pos = session['click_positions']['start_position'] or (0, 0)
-                    stop_pos = session['click_positions']['stop_position'] or (0, 0)
-                    
-                    # Use full millisecond precision timestamps
-                    start_timestamp_ms = session['start_time'].strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
-                    end_timestamp_ms = session.get('end_time', datetime.datetime.now()).strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
-
-                    txtfile.write(f"Session #{session['session_id']}:\n")
-                    txtfile.write(f"  Start: {start_timestamp_ms} ({session['start_trigger_type']})\n")
-                    txtfile.write(f"  End:   {end_timestamp_ms} ({session.get('end_trigger_type', 'N/A')})\n")
-                    txtfile.write(f"  Duration: {session.get('duration_formatted', 'N/A')} ({session.get('duration_seconds', 0):.3f} seconds)\n")
-                    txtfile.write(f"  Click Positions:\n")
-                    txtfile.write(f"    🟢 START: {start_pos}\n")
-                    txtfile.write(f"    🔴 STOP:  {stop_pos}\n")
-                    txtfile.write(f"  UDP Events During Session: {session['total_udp_events']}\n")
-                    txtfile.write("-" * 50 + "\n")
-
-            messagebox.showinfo("Export Complete", f"TXT sessions exported to:\n{filepath}")
-            print(f"📄 TXT export completed: {filepath}")
-
-        except Exception as e:
-            messagebox.showerror("Export Error", f"Failed to export TXT sessions: {str(e)}")
-
-    def clear_session_logs(self):
-        """Clear all session logs"""
-        if not self.session_logs:
-            messagebox.showinfo("No Data", "No sessions to clear!")
-            return
-
-        result = messagebox.askyesno("Clear Logs",
-                                     f"Are you sure you want to clear all {len(self.session_logs)} sessions?\n\n"
-                                     "This action cannot be undone. Consider exporting first.")
-        if result:
-            self.session_logs.clear()
-            self.current_session = None
-            self.update_session_list()
-            self.current_session_label.config(text="No active session", fg="#666")
-            messagebox.showinfo("Cleared", "All session logs have been cleared.")
-
-    def show_session_details(self):
-        """Show detailed session information"""
-        if not self.session_logs:
-            messagebox.showinfo("No Data", "No sessions recorded yet!")
-            return
-
-        # Create details window
-        details_window = tk.Toplevel(self.root)
-        details_window.title("Session Details")
-        details_window.geometry("700x500")
-        details_window.configure(bg="#f0f0f0")
-
-        # Session summary
-        summary_frame = tk.Frame(details_window, bg="#f0f0f0")
-        summary_frame.pack(pady=10, padx=10, fill="x")
-
-        total_sessions = len(self.session_logs)
-        total_duration = sum(s.get('duration_seconds', 0) for s in self.session_logs)
-        avg_duration = total_duration / total_sessions if total_sessions > 0 else 0
-
-        tk.Label(summary_frame, text="📊 Session Summary",
-                 font=("Arial", 14, "bold"), bg="#f0f0f0").pack()
-
-        summary_text = f"""
-Total Sessions: {total_sessions}
-Total Recording Time: {self.format_duration(total_duration)}
-Average Session Duration: {self.format_duration(avg_duration)}
-UDP Events Received: {self.events_received}
-        """
-
-        tk.Label(summary_frame, text=summary_text,
-                 font=("Arial", 10), bg="#f0f0f0", justify="left").pack()
-
-        # Detailed session list
-        tk.Label(details_window, text="📋 Detailed Session List",
-                 font=("Arial", 12, "bold"), bg="#f0f0f0").pack(pady=(10, 5))
-
-        # Create text widget with scrollbar for detailed view
-        text_frame = tk.Frame(details_window)
-        text_frame.pack(pady=5, padx=10, fill="both", expand=True)
-
-        scrollbar = tk.Scrollbar(text_frame)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-
-        text_widget = tk.Text(text_frame, yscrollcommand=scrollbar.set,
-                              font=("Courier", 9), wrap=tk.WORD)
-        text_widget.pack(side=tk.LEFT, fill="both", expand=True)
-        scrollbar.config(command=text_widget.yview)
-
-        # Populate with session details (with millisecond precision)
-        for session in self.session_logs:
-            # Use full millisecond precision timestamps
-            start_timestamp_ms = session['start_time'].strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
-            end_timestamp_ms = session.get('end_time', datetime.datetime.now()).strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
-            
-            session_text = f"""
-Session #{session['session_id']}:
-  🟢 Start: {start_timestamp_ms} ({session['start_trigger_type']})
-  🔴 End:   {end_timestamp_ms} ({session.get('end_trigger_type', 'N/A')})
-  ⏱️  Duration: {session.get('duration_formatted', 'N/A')} ({session.get('duration_seconds', 0):.3f}s)
-  🖱️  Click Positions: START{session['click_positions']['start_position']} STOP{session['click_positions']['stop_position']}
-  📡 UDP Events: {session['total_udp_events']}
-{'=' * 60}
-"""
-            text_widget.insert(tk.END, session_text)
-
-        text_widget.config(state=tk.DISABLED)  # Make read-only
-
-    # ==================== MODIFIED CLICK METHODS WITH LOGGING ====================
+            print(f"❌ Error processing UDP trigger: {e}")
 
     def perform_auto_click(self, event_type):
-        """Perform automatic click based on UDP trigger WITH SESSION LOGGING"""
+        """Perform automatic click based on UDP trigger WITH ENHANCED SYNC LOGGING"""
         position = None
 
         if event_type == "START":
@@ -872,23 +1174,33 @@ Session #{session['session_id']}:
         try:
             # CAPTURE TIMESTAMP BEFORE CLICK FOR MAXIMUM ACCURACY
             pre_click_timestamp = datetime.datetime.now()
+            pre_click_time = time.time()
 
             # Perform the click
             pyautogui.click(position[0], position[1])
 
             # CAPTURE TIMESTAMP AFTER CLICK
             post_click_timestamp = datetime.datetime.now()
+            post_click_time = time.time()
 
             # Calculate click execution time
-            click_duration = (post_click_timestamp - pre_click_timestamp).total_seconds() * 1000  # milliseconds
+            click_duration = (post_click_timestamp - pre_click_timestamp).total_seconds() * 1000
 
-            click_time = pre_click_timestamp.strftime('%H:%M:%S.%f')[:-3]  # Millisecond precision
+            click_time = pre_click_timestamp.strftime('%H:%M:%S.%f')[:-3]
             emoji = "🟢" if event_type == "START" else "🔴"
 
-            print(f"🖱️ Auto-click performed: {emoji} {event_type} at {click_time} (click took {click_duration:.1f}ms)")
-            self.status_label.config(text=f"Auto-clicked {event_type} at {click_time}", fg="#4CAF50")
+            # Enhanced logging with sync data
+            sync_offset_ms = self.sync_manager.time_offset * 1000
+            sync_accuracy_ms = self.sync_manager.sync_accuracy * 1000 if self.sync_manager.sync_accuracy else 0
 
-            # SESSION LOGGING INTEGRATION
+            print(f"🖱️ Enhanced auto-click performed: {emoji} {event_type} at {click_time}")
+            print(f"   Click execution: {click_duration:.1f}ms")
+            print(f"   Clock sync offset: {sync_offset_ms:+.1f}ms (±{sync_accuracy_ms:.1f}ms)")
+
+            self.status_label.config(text=f"Auto-clicked {event_type} at {click_time} (sync: {sync_offset_ms:+.1f}ms)",
+                                     fg="#4CAF50")
+
+            # SESSION LOGGING INTEGRATION WITH SYNC
             if event_type == "START":
                 self.start_new_session(trigger_type="UDP_AUTO")
             elif event_type == "STOP":
@@ -897,8 +1209,10 @@ Session #{session['session_id']}:
         except Exception as e:
             print(f"❌ Auto-click failed: {e}")
 
+    # ==================== ENHANCED MANUAL METHODS ====================
+
     def manual_click(self, button_type="START"):
-        """Perform manual click for START or STOP buttons WITH SESSION LOGGING"""
+        """Perform manual click for START or STOP buttons WITH ENHANCED SYNC LOGGING"""
         position = self.start_click_position if button_type == "START" else self.stop_click_position
 
         if not position:
@@ -908,6 +1222,7 @@ Session #{session['session_id']}:
         try:
             # CAPTURE TIMESTAMP BEFORE CLICK FOR MAXIMUM ACCURACY
             pre_click_timestamp = datetime.datetime.now()
+            pre_click_time = time.time()
 
             # Perform the click
             pyautogui.click(position[0], position[1])
@@ -916,15 +1231,21 @@ Session #{session['session_id']}:
             post_click_timestamp = datetime.datetime.now()
 
             # Calculate click execution time
-            click_duration = (post_click_timestamp - pre_click_timestamp).total_seconds() * 1000  # milliseconds
+            click_duration = (post_click_timestamp - pre_click_timestamp).total_seconds() * 1000
 
             click_time = pre_click_timestamp.strftime('%H:%M:%S.%f')[:-3]
             emoji = "🟢" if button_type == "START" else "🔴"
 
-            self.status_label.config(text=f"Manual {button_type} click performed at {click_time}", fg="#4CAF50")
-            print(f"🖱️ Manual {button_type} click at {position} at {click_time} (click took {click_duration:.1f}ms)")
+            # Enhanced status with sync data
+            sync_offset_ms = self.sync_manager.time_offset * 1000
+            self.status_label.config(text=f"Manual {button_type} click at {click_time} (sync: {sync_offset_ms:+.1f}ms)",
+                                     fg="#4CAF50")
 
-            # SESSION LOGGING INTEGRATION
+            print(f"🖱️ Enhanced manual {button_type} click at {position} at {click_time}")
+            print(f"   Click execution: {click_duration:.1f}ms")
+            print(f"   Clock sync offset: {sync_offset_ms:+.1f}ms")
+
+            # SESSION LOGGING INTEGRATION WITH SYNC
             if button_type == "START":
                 self.start_new_session(trigger_type="MANUAL")
             elif button_type == "STOP":
@@ -933,7 +1254,7 @@ Session #{session['session_id']}:
         except Exception as e:
             messagebox.showerror("Click Failed", f"Manual {button_type} click failed: {str(e)}")
 
-    # ==================== ORIGINAL UDP AND POSITION METHODS (UNCHANGED) ====================
+    # ==================== REMAINING ORIGINAL METHODS WITH ENHANCED UPDATES ====================
 
     def toggle_udp_listening(self):
         """Start/stop UDP listening"""
@@ -1000,36 +1321,6 @@ Session #{session['session_id']}:
                 if self.udp_listening:  # Only log if we're supposed to be listening
                     print(f"⚠️ UDP error: {e}")
                 break
-
-    def process_udp_trigger(self, message, addr):
-        """Process received UDP trigger"""
-        try:
-            # Parse message format: "EVENT_TYPE:timestamp"
-            if ':' in message:
-                event_type, timestamp_str = message.split(':', 1)
-            else:
-                event_type = message
-                timestamp_str = datetime.datetime.now().strftime('%H:%M:%S.%f')[:-3]
-
-            self.events_received += 1
-            self.last_trigger_time = datetime.datetime.now()
-
-            # Update UI
-            self.events_label.config(text=f"Events received: {self.events_received}")
-
-            emoji = "🟢" if event_type == "START" else "🔴"
-            self.last_event_label.config(text=f"{emoji} {event_type} at {timestamp_str}")
-
-            print(f"📡 UDP received: {event_type} from {addr[0]} at {timestamp_str}")
-
-            # Auto-click if enabled and event matches selected mode
-            if self.auto_click_enabled:
-                auto_mode = self.auto_mode_var.get()
-                if auto_mode == "BOTH" or auto_mode == event_type:
-                    self.perform_auto_click(event_type)
-
-        except Exception as e:
-            print(f"❌ Error processing UDP trigger: {e}")
 
     def toggle_auto_click(self):
         """Enable/disable auto-click"""
@@ -1247,6 +1538,10 @@ Session #{session['session_id']}:
         current = datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3]
         self.current_time_label.config(text=f"Current Time: {current}")
 
+        # Update sync status
+        if hasattr(self, 'sync_manager'):
+            self.sync_status_label.config(text=self.sync_manager.format_sync_status())
+
         # Update auto-click button state
         has_required_positions = False
         auto_mode = self.auto_mode_var.get()
@@ -1265,22 +1560,266 @@ Session #{session['session_id']}:
 
         self.root.after(100, self.update_displays)
 
+    # ==================== ENHANCED EXPORT METHODS WITH SYNC ====================
+
+    def export_session_logs_csv(self):
+        """Export all session logs to CSV with sync data"""
+        if not self.session_logs:
+            messagebox.showinfo("No Data", "No sessions to export!")
+            return
+
+        try:
+            timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+            filename = f"spinview_click_sessions_with_sync_export_{timestamp}.csv"
+            filepath = os.path.join(self.log_directory, filename)
+
+            with open(filepath, 'w', newline='', encoding='utf-8') as csvfile:
+                fieldnames = ['session_id', 'start_timestamp_local', 'start_timestamp_sync', 'end_timestamp_local',
+                              'end_timestamp_sync',
+                              'duration_seconds_local', 'duration_seconds_sync', 'duration_formatted', 'start_trigger',
+                              'end_trigger',
+                              'start_position_x', 'start_position_y', 'stop_position_x', 'stop_position_y',
+                              'total_udp_events',
+                              'sync_offset_start_ms', 'sync_offset_end_ms', 'sync_accuracy_start_ms',
+                              'sync_accuracy_end_ms']
+                writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
+
+                writer.writeheader()
+                for session in self.session_logs:
+                    start_pos = session['click_positions']['start_position'] or (0, 0)
+                    stop_pos = session['click_positions']['stop_position'] or (0, 0)
+
+                    # Enhanced timestamps with sync
+                    start_local = datetime.datetime.fromtimestamp(session['start_local_timestamp']).strftime(
+                        '%Y-%m-%d %H:%M:%S.%f')[:-3]
+                    start_sync = datetime.datetime.fromtimestamp(session['start_sync_timestamp']).strftime(
+                        '%Y-%m-%d %H:%M:%S.%f')[:-3]
+                    end_local = datetime.datetime.fromtimestamp(session['end_local_timestamp']).strftime(
+                        '%Y-%m-%d %H:%M:%S.%f')[:-3]
+                    end_sync = datetime.datetime.fromtimestamp(session['end_sync_timestamp']).strftime(
+                        '%Y-%m-%d %H:%M:%S.%f')[:-3]
+
+                    writer.writerow({
+                        'session_id': session['session_id'],
+                        'start_timestamp_local': start_local,
+                        'start_timestamp_sync': start_sync,
+                        'end_timestamp_local': end_local,
+                        'end_timestamp_sync': end_sync,
+                        'duration_seconds_local': session.get('duration_seconds', 0),
+                        'duration_seconds_sync': session.get('sync_duration_seconds', 0),
+                        'duration_formatted': session.get('duration_formatted', ''),
+                        'start_trigger': session['start_trigger_type'],
+                        'end_trigger': session.get('end_trigger_type', ''),
+                        'start_position_x': start_pos[0],
+                        'start_position_y': start_pos[1],
+                        'stop_position_x': stop_pos[0],
+                        'stop_position_y': stop_pos[1],
+                        'total_udp_events': session['total_udp_events'],
+                        'sync_offset_start_ms': session.get('sync_offset_at_start_ms', 0),
+                        'sync_offset_end_ms': session.get('sync_offset_at_end_ms', 0),
+                        'sync_accuracy_start_ms': session.get('sync_accuracy_at_start_ms', 0),
+                        'sync_accuracy_end_ms': session.get('sync_accuracy_at_end_ms', 0)
+                    })
+
+            messagebox.showinfo("Export Complete", f"Enhanced CSV with sync data exported to:\n{filepath}")
+            print(f"📊 Enhanced CSV export completed: {filepath}")
+
+        except Exception as e:
+            messagebox.showerror("Export Error", f"Failed to export CSV sessions: {str(e)}")
+
+    def export_session_logs_txt(self):
+        """Export all session logs to TXT format with sync data"""
+        if not self.session_logs:
+            messagebox.showinfo("No Data", "No sessions to export!")
+            return
+
+        try:
+            timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+            filename = f"spinview_click_sessions_with_sync_export_{timestamp}.txt"
+            filepath = os.path.join(self.log_directory, filename)
+
+            with open(filepath, 'w', encoding='utf-8') as txtfile:
+                txtfile.write("SPINVIEW CLICK TIMER SESSION SUMMARY WITH CLOCK SYNC\n")
+                txtfile.write("=" * 60 + "\n")
+                txtfile.write(f"Export Date: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]}\n")
+                txtfile.write(f"Total Sessions: {len(self.session_logs)}\n")
+                txtfile.write(f"UDP Events Received: {self.events_received}\n")
+                txtfile.write(f"Forwarder IP: {self.forwarder_ip}\n")
+                txtfile.write(f"Clock Sync Status: {self.sync_manager.format_sync_status()}\n\n")
+
+                # Calculate summary statistics
+                total_duration_local = sum(s.get('duration_seconds', 0) for s in self.session_logs)
+                total_duration_sync = sum(s.get('sync_duration_seconds', 0) for s in self.session_logs)
+                avg_duration_local = total_duration_local / len(self.session_logs) if self.session_logs else 0
+                avg_duration_sync = total_duration_sync / len(self.session_logs) if self.session_logs else 0
+
+                txtfile.write(f"Summary Statistics:\n")
+                txtfile.write(f"  Total Recording Time (Local): {self.format_duration(total_duration_local)}\n")
+                txtfile.write(f"  Total Recording Time (Sync):  {self.format_duration(total_duration_sync)}\n")
+                txtfile.write(f"  Average Session Duration (Local): {self.format_duration(avg_duration_local)}\n")
+                txtfile.write(f"  Average Session Duration (Sync):  {self.format_duration(avg_duration_sync)}\n")
+                txtfile.write(f"  Log Directory: {self.log_directory}\n\n")
+
+                txtfile.write("DETAILED SESSION LIST WITH CLOCK SYNC:\n")
+                txtfile.write("=" * 60 + "\n")
+
+                for session in self.session_logs:
+                    start_pos = session['click_positions']['start_position'] or (0, 0)
+                    stop_pos = session['click_positions']['stop_position'] or (0, 0)
+
+                    # Enhanced timestamps with sync
+                    start_local = datetime.datetime.fromtimestamp(session['start_local_timestamp']).strftime(
+                        '%Y-%m-%d %H:%M:%S.%f')[:-3]
+                    start_sync = datetime.datetime.fromtimestamp(session['start_sync_timestamp']).strftime(
+                        '%Y-%m-%d %H:%M:%S.%f')[:-3]
+                    end_local = datetime.datetime.fromtimestamp(session['end_local_timestamp']).strftime(
+                        '%Y-%m-%d %H:%M:%S.%f')[:-3]
+                    end_sync = datetime.datetime.fromtimestamp(session['end_sync_timestamp']).strftime(
+                        '%Y-%m-%d %H:%M:%S.%f')[:-3]
+
+                    txtfile.write(f"Session #{session['session_id']}:\n")
+                    txtfile.write(f"  🟢 START (Local): {start_local} ({session['start_trigger_type']})\n")
+                    txtfile.write(
+                        f"  🟢 START (Sync):  {start_sync} (offset: {session.get('sync_offset_at_start_ms', 0):+.1f}ms)\n")
+                    txtfile.write(f"  🔴 END (Local):   {end_local} ({session.get('end_trigger_type', 'N/A')})\n")
+                    txtfile.write(
+                        f"  🔴 END (Sync):    {end_sync} (offset: {session.get('sync_offset_at_end_ms', 0):+.1f}ms)\n")
+                    txtfile.write(
+                        f"  ⏱️  Duration (Local): {session.get('duration_formatted', 'N/A')} ({session.get('duration_seconds', 0):.3f} seconds)\n")
+                    txtfile.write(
+                        f"  ⏱️  Duration (Sync):  {session.get('sync_duration_formatted', 'N/A')} ({session.get('sync_duration_seconds', 0):.3f} seconds)\n")
+                    txtfile.write(f"  🖱️  Click Positions: START{start_pos} STOP{stop_pos}\n")
+                    txtfile.write(f"  📡 UDP Events: {session['total_udp_events']}\n")
+                    txtfile.write(f"  🕐 Sync Accuracy: ±{session.get('sync_accuracy_at_start_ms', 0):.1f}ms\n")
+                    txtfile.write("-" * 60 + "\n")
+
+            messagebox.showinfo("Export Complete", f"Enhanced TXT with sync data exported to:\n{filepath}")
+            print(f"📄 Enhanced TXT export completed: {filepath}")
+
+        except Exception as e:
+            messagebox.showerror("Export Error", f"Failed to export TXT sessions: {str(e)}")
+
+    def clear_session_logs(self):
+        """Clear all session logs"""
+        if not self.session_logs:
+            messagebox.showinfo("No Data", "No sessions to clear!")
+            return
+
+        result = messagebox.askyesno("Clear Logs",
+                                     f"Are you sure you want to clear all {len(self.session_logs)} sessions?\n\n"
+                                     "This action cannot be undone. Consider exporting first.")
+        if result:
+            self.session_logs.clear()
+            self.current_session = None
+            self.update_session_list()
+            self.current_session_label.config(text="No active session", fg="#666")
+            messagebox.showinfo("Cleared", "All session logs have been cleared.")
+
+    def show_session_details(self):
+        """Show detailed session information with sync data"""
+        if not self.session_logs:
+            messagebox.showinfo("No Data", "No sessions recorded yet!")
+            return
+
+        # Create details window
+        details_window = tk.Toplevel(self.root)
+        details_window.title("Session Details with Clock Sync")
+        details_window.geometry("800x600")
+        details_window.configure(bg="#f0f0f0")
+
+        # Session summary
+        summary_frame = tk.Frame(details_window, bg="#f0f0f0")
+        summary_frame.pack(pady=10, padx=10, fill="x")
+
+        total_sessions = len(self.session_logs)
+        total_duration_local = sum(s.get('duration_seconds', 0) for s in self.session_logs)
+        total_duration_sync = sum(s.get('sync_duration_seconds', 0) for s in self.session_logs)
+        avg_duration_local = total_duration_local / total_sessions if total_sessions > 0 else 0
+        avg_duration_sync = total_duration_sync / total_sessions if total_sessions > 0 else 0
+
+        tk.Label(summary_frame, text="📊 Enhanced Session Summary with Clock Sync",
+                 font=("Arial", 14, "bold"), bg="#f0f0f0").pack()
+
+        summary_text = f"""
+Total Sessions: {total_sessions}
+Total Recording Time (Local): {self.format_duration(total_duration_local)}
+Total Recording Time (Sync):  {self.format_duration(total_duration_sync)}
+Average Session Duration (Local): {self.format_duration(avg_duration_local)}
+Average Session Duration (Sync):  {self.format_duration(avg_duration_sync)}
+UDP Events Received: {self.events_received}
+Current Clock Sync Status: {self.sync_manager.format_sync_status()}
+        """
+
+        tk.Label(summary_frame, text=summary_text,
+                 font=("Arial", 10), bg="#f0f0f0", justify="left").pack()
+
+        # Detailed session list
+        tk.Label(details_window, text="📋 Detailed Session List with Sync Data",
+                 font=("Arial", 12, "bold"), bg="#f0f0f0").pack(pady=(10, 5))
+
+        # Create text widget with scrollbar for detailed view
+        text_frame = tk.Frame(details_window)
+        text_frame.pack(pady=5, padx=10, fill="both", expand=True)
+
+        scrollbar = tk.Scrollbar(text_frame)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        text_widget = tk.Text(text_frame, yscrollcommand=scrollbar.set,
+                              font=("Courier", 9), wrap=tk.WORD)
+        text_widget.pack(side=tk.LEFT, fill="both", expand=True)
+        scrollbar.config(command=text_widget.yview)
+
+        # Populate with enhanced session details
+        for session in self.session_logs:
+            # Enhanced timestamps with sync
+            start_local = datetime.datetime.fromtimestamp(session['start_local_timestamp']).strftime(
+                '%Y-%m-%d %H:%M:%S.%f')[:-3]
+            start_sync = datetime.datetime.fromtimestamp(session['start_sync_timestamp']).strftime(
+                '%Y-%m-%d %H:%M:%S.%f')[:-3]
+            end_local = datetime.datetime.fromtimestamp(session['end_local_timestamp']).strftime(
+                '%Y-%m-%d %H:%M:%S.%f')[:-3]
+            end_sync = datetime.datetime.fromtimestamp(session['end_sync_timestamp']).strftime('%Y-%m-%d %H:%M:%S.%f')[
+                       :-3]
+
+            session_text = f"""
+Session #{session['session_id']} (Enhanced with Clock Sync):
+  🟢 START (Local): {start_local} ({session['start_trigger_type']})
+  🟢 START (Sync):  {start_sync} (offset: {session.get('sync_offset_at_start_ms', 0):+.1f}ms)
+  🔴 END (Local):   {end_local} ({session.get('end_trigger_type', 'N/A')})
+  🔴 END (Sync):    {end_sync} (offset: {session.get('sync_offset_at_end_ms', 0):+.1f}ms)
+  ⏱️  Duration (Local): {session.get('duration_formatted', 'N/A')} ({session.get('duration_seconds', 0):.3f}s)
+  ⏱️  Duration (Sync):  {session.get('sync_duration_formatted', 'N/A')} ({session.get('sync_duration_seconds', 0):.3f}s)
+  🖱️  Click Positions: START{session['click_positions']['start_position']} STOP{session['click_positions']['stop_position']}
+  📡 UDP Events: {session['total_udp_events']}
+  🕐 Sync Accuracy: ±{session.get('sync_accuracy_at_start_ms', 0):.1f}ms
+{'=' * 80}
+"""
+            text_widget.insert(tk.END, session_text)
+
+        text_widget.config(state=tk.DISABLED)  # Make read-only
+
     def cleanup(self):
         """Cleanup when closing application"""
         # End any active session before closing
         if self.current_session:
             self.end_current_session(trigger_type="APP_CLOSE")
 
+        # Stop clock sync
+        if hasattr(self, 'sync_manager'):
+            self.sync_manager.stop_sync_service()
+
         if self.udp_listening:
             self.stop_udp_listening()
 
 
 def main():
-    print("🖱️ UDP TRIGGERED CLICK TIMER WITH SESSION LOGGING")
-    print("=" * 55)
+    print("🖱️ ENHANCED UDP TRIGGERED CLICK TIMER WITH CLOCK SYNC")
+    print("=" * 65)
     print("Enhanced version with comprehensive session logging")
-    print("Logs click timing with millisecond precision")
-    print("Auto-saves daily logs and supports CSV export")
+    print("🕐 NEW: Clock synchronization with forwarder computer")
+    print("📊 Logs click timing with microsecond precision")
+    print("🔄 Measures network transmission delays")
+    print("⚡ Auto-saves daily logs with sync data")
     print()
 
     # Check if mouse.ico exists

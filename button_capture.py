@@ -46,7 +46,7 @@ class LiveButtonCapture:
             if not self.baseline_established:
                 self.baseline_packets.add(packet_signature)
                 if self.packet_count % 10 == 0:
-                    print(f"📊 Baseline: {len(self.baseline_packets)} unique patterns collected...")
+                    print(f" Baseline: {len(self.baseline_packets)} unique patterns collected...")
                 return
 
             # After baseline, detect NEW patterns (button presses)
@@ -55,7 +55,7 @@ class LiveButtonCapture:
                 self.detect_button_event(packet, timestamp)
 
         except Exception as e:
-            print(f"⚠️ Packet processing error: {e}")
+            print(f" Packet processing error: {e}")
 
     def get_packet_signature(self, packet):
         """Create a signature for packet comparison"""
@@ -111,21 +111,21 @@ class LiveButtonCapture:
             self.button_events.append(button_event)
 
             # Visual feedback
-            direction_icon = "🔵" if src_ip == '169.254.1.1' else "🔴"
-            print(f"\n🎯 BUTTON EVENT DETECTED!")
+            direction_icon = "" if src_ip == '169.254.1.1' else ""
+            print(f"\n BUTTON EVENT DETECTED!")
             print(f"{direction_icon} {button_event['time_display']} | {src_ip} -> {dst_ip} | {size}b")
 
             if payload_hex:
                 preview = payload_hex[:32] + "..." if len(payload_hex) > 32 else payload_hex
-                print(f"   📄 Payload: {preview}")
+                print(f"    Payload: {preview}")
 
             # Save immediately
             self.save_button_events()
 
-            print(f"   💾 Saved! Total button events: {len(self.button_events)}")
+            print(f"    Saved! Total button events: {len(self.button_events)}")
 
         except Exception as e:
-            print(f"❌ Error processing button event: {e}")
+            print(f" Error processing button event: {e}")
 
     def save_button_events(self):
         """Save captured button events"""
@@ -152,14 +152,14 @@ class LiveButtonCapture:
                 json.dump(replay_packets, f, indent=2)
 
         except Exception as e:
-            print(f"❌ Save error: {e}")
+            print(f" Save error: {e}")
 
     def start_live_capture(self):
         """Start live button capture"""
         try:
             from scapy.all import sniff, get_if_list
 
-            print("🎯 LIVE BUTTON CAPTURE TOOL")
+            print(" LIVE BUTTON CAPTURE TOOL")
             print("=" * 50)
 
             # Use the working Instron interface
@@ -178,7 +178,7 @@ class LiveButtonCapture:
                     break
 
             if not self.interface:
-                print("❌ Could not find Instron interface")
+                print(" Could not find Instron interface")
                 print("Available interfaces:")
                 for i, iface in enumerate(interfaces):
                     print(f"  {i + 1}. {iface}")
@@ -186,14 +186,14 @@ class LiveButtonCapture:
                 try:
                     self.interface = interfaces[int(choice) - 1]
                 except:
-                    print("❌ Invalid choice")
+                    print(" Invalid choice")
                     return
 
-            print(f"🔍 Using interface: {self.interface}")
-            print("\n📊 PHASE 1: ESTABLISHING BASELINE")
+            print(f" Using interface: {self.interface}")
+            print("\n PHASE 1: ESTABLISHING BASELINE")
             print("-" * 40)
-            print("⏳ Capturing background traffic for 10 seconds...")
-            print("💡 DO NOT press any buttons yet!")
+            print(" Capturing background traffic for 10 seconds...")
+            print(" DO NOT press any buttons yet!")
 
             # Phase 1: Establish baseline (background traffic)
             self.capturing = True
@@ -204,12 +204,12 @@ class LiveButtonCapture:
             baseline_thread.start()
             baseline_thread.join()
 
-            print(f"\n✅ Baseline established: {len(self.baseline_packets)} patterns")
-            print("\n🎯 PHASE 2: BUTTON DETECTION")
+            print(f"\n Baseline established: {len(self.baseline_packets)} patterns")
+            print("\n PHASE 2: BUTTON DETECTION")
             print("-" * 40)
-            print("🔴 NOW PRESS BUTTONS ON THE INSTRON FRAME!")
-            print("⚡ Each button press will be detected and saved")
-            print("⏱️  Capturing for 60 seconds...")
+            print(" NOW PRESS BUTTONS ON THE INSTRON FRAME!")
+            print(" Each button press will be detected and saved")
+            print("  Capturing for 60 seconds...")
             print("Press Ctrl+C when done")
             print("-" * 40)
 
@@ -228,8 +228,8 @@ class LiveButtonCapture:
         except KeyboardInterrupt:
             self.stop_capture()
         except Exception as e:
-            print(f"\n❌ Capture error: {e}")
-            print("💡 Make sure you're running as Administrator")
+            print(f"\n Capture error: {e}")
+            print(" Make sure you're running as Administrator")
 
     def capture_baseline(self):
         """Capture baseline traffic patterns"""
@@ -245,35 +245,35 @@ class LiveButtonCapture:
             )
 
         except Exception as e:
-            print(f"❌ Baseline capture error: {e}")
+            print(f" Baseline capture error: {e}")
 
     def stop_capture(self):
         """Stop capture and show results"""
         self.capturing = False
 
-        print(f"\n\n🛑 CAPTURE COMPLETE!")
+        print(f"\n\n CAPTURE COMPLETE!")
         print("=" * 50)
-        print(f"📊 Baseline patterns: {len(self.baseline_packets)}")
-        print(f"🎯 Button events detected: {len(self.button_events)}")
+        print(f" Baseline patterns: {len(self.baseline_packets)}")
+        print(f" Button events detected: {len(self.button_events)}")
 
         if self.button_events:
-            print(f"\n✅ SUCCESS! Captured button press events:")
+            print(f"\n SUCCESS! Captured button press events:")
             for i, event in enumerate(self.button_events):
                 direction = "FROM frame" if event['direction'] == 'FROM_FRAME' else "TO frame"
                 print(f"   {i + 1}. {event['time_display']} | {direction} | {event['size']}b")
 
-            print(f"\n📁 Files saved:")
-            print(f"   📄 live_button_events.json - Detailed event data")
-            print(f"   🔄 button_replay_packets.json - Ready for replay")
+            print(f"\n Files saved:")
+            print(f"    live_button_events.json - Detailed event data")
+            print(f"    button_replay_packets.json - Ready for replay")
 
-            print(f"\n💡 You can now:")
+            print(f"\n You can now:")
             print(f"   1. Analyze the captured button events")
             print(f"   2. Use them to trigger your camera system")
             print(f"   3. Replay specific button presses")
 
         else:
-            print(f"\n⚠️  No button events detected")
-            print(f"💡 Try:")
+            print(f"\n  No button events detected")
+            print(f" Try:")
             print(f"   - Press buttons more firmly")
             print(f"   - Check if Instron software is running")
             print(f"   - Verify the frame is connected and powered")
@@ -286,10 +286,10 @@ def create_replay_tool():
             replay_packets = json.load(f)
 
         if not replay_packets:
-            print("❌ No replay packets found")
+            print(" No replay packets found")
             return
 
-        print(f"\n🔄 BUTTON REPLAY TOOL")
+        print(f"\n BUTTON REPLAY TOOL")
         print("=" * 30)
         print(f"Found {len(replay_packets)} button events:")
 
@@ -309,30 +309,30 @@ def create_replay_tool():
                 if 0 <= idx < len(replay_packets):
                     packets_to_send = [replay_packets[idx]]
                 else:
-                    print("❌ Invalid choice")
+                    print(" Invalid choice")
                     return
             except ValueError:
-                print("❌ Invalid input")
+                print(" Invalid input")
                 return
 
-        print(f"\n🚀 Replaying {len(packets_to_send)} button event(s)...")
-        print("💡 This should trigger your camera system!")
+        print(f"\n Replaying {len(packets_to_send)} button event(s)...")
+        print(" This should trigger your camera system!")
 
         for packet in packets_to_send:
-            print(f"📤 Sending: {packet['src_ip']} -> {packet['dst_ip']} ({packet['size']}b)")
+            print(f" Sending: {packet['src_ip']} -> {packet['dst_ip']} ({packet['size']}b)")
             # send_packet(packet['raw_packet'])
             time.sleep(0.1)
 
-        print("✅ Replay complete!")
+        print(" Replay complete!")
 
     except FileNotFoundError:
-        print("❌ No button events found - capture some first!")
+        print(" No button events found - capture some first!")
     except Exception as e:
-        print(f"❌ Replay error: {e}")
+        print(f" Replay error: {e}")
 
 
 def main():
-    print("🎯 LIVE INSTRON BUTTON CAPTURE")
+    print(" LIVE INSTRON BUTTON CAPTURE")
     print("=" * 40)
 
     capture = LiveButtonCapture()
@@ -356,19 +356,19 @@ def main():
             try:
                 with open("live_button_events.json", "r") as f:
                     events = json.load(f)
-                print(f"\n📊 Found {len(events)} captured button events:")
+                print(f"\n Found {len(events)} captured button events:")
                 for i, event in enumerate(events):
                     direction = "FROM frame" if event['direction'] == 'FROM_FRAME' else "TO frame"
                     print(f"{i + 1}. {event['time_display']} | {direction} | {event['size']}b")
             except FileNotFoundError:
-                print("❌ No captured events found")
+                print(" No captured events found")
 
         elif choice == "4":
-            print("👋 Goodbye!")
+            print(" Goodbye!")
             break
 
         else:
-            print("❌ Invalid choice")
+            print(" Invalid choice")
 
         input("\nPress Enter to continue...")
 

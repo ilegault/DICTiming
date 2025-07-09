@@ -62,12 +62,12 @@ class InstronUDPForwarder:
 
         def forwarding_signal_handler(signum, frame):
             if self.capturing:
-                print(f"\n🛑 Ctrl+C detected - stopping forwarding and returning to menu...")
+                print(f"\n Ctrl+C detected - stopping forwarding and returning to menu...")
                 self.forwarding_interrupted = True
                 self.stop_forwarding()
             else:
                 # If not currently forwarding, then shut down the app
-                print(f"\n🛑 Shutting down application...")
+                print(f"\n Shutting down application...")
                 self.app_shutdown_requested = True
                 self.show_final_log_locations()
                 sys.exit(0)
@@ -81,9 +81,9 @@ class InstronUDPForwarder:
         """Create log directory if it doesn't exist"""
         try:
             os.makedirs(self.log_directory, exist_ok=True)
-            print(f"📁 Forwarder log directory: {self.log_directory}")
+            print(f" Forwarder log directory: {self.log_directory}")
         except Exception as e:
-            print(f"❌ Error creating log directory: {e}")
+            print(f" Error creating log directory: {e}")
 
     def find_instron_interface(self):
         """Auto-detect Instron interface"""
@@ -104,7 +104,7 @@ class InstronUDPForwarder:
                 try:
                     addr = get_if_addr(iface)
                     if "169.254.1" in addr:
-                        print(f"🎯 Found Instron interface: {iface} ({addr})")
+                        print(f" Found Instron interface: {iface} ({addr})")
                         return iface
                 except:
                     continue
@@ -113,7 +113,7 @@ class InstronUDPForwarder:
             return interfaces[0] if interfaces else None
 
         except Exception as e:
-            print(f"⚠️ Interface detection error: {e}")
+            print(f" Interface detection error: {e}")
             return None
 
     def start_new_forwarding_session(self):
@@ -131,7 +131,7 @@ class InstronUDPForwarder:
         }
 
         print(
-            f"📊 Started forwarding session #{self.current_session['session_id']} at {self.current_session['start_timestamp_str']}")
+            f" Started forwarding session #{self.current_session['session_id']} at {self.current_session['start_timestamp_str']}")
 
     def end_forwarding_session(self):
         """End current forwarding session and log results"""
@@ -164,7 +164,7 @@ class InstronUDPForwarder:
         # Add to session logs
         self.session_logs.append(self.current_session.copy())
 
-        print(f"📊 Ended forwarding session #{self.current_session['session_id']}")
+        print(f" Ended forwarding session #{self.current_session['session_id']}")
         print(f"   Duration: {self.current_session['duration_formatted']}")
         print(f"   Packets: {self.packets_processed}, Events: {self.events_forwarded}")
 
@@ -276,12 +276,12 @@ class InstronUDPForwarder:
             success = True
 
             # Console feedback
-            emoji = "🟢" if event_type == "START" else "🔴"
+            emoji = "" if event_type == "START" else ""
             time_str = timestamp.strftime('%H:%M:%S.%f')[:-3]
             print(f"{emoji} {event_type} → UDP sent to {self.camera_ip}:{self.camera_port} at {time_str}")
 
         except Exception as e:
-            print(f"❌ UDP send error: {e}")
+            print(f" UDP send error: {e}")
 
         # Log the event attempt
         self.log_event_sent(event_type, timestamp, success)
@@ -292,17 +292,17 @@ class InstronUDPForwarder:
             from scapy.all import sniff, AsyncSniffer
 
             if not self.interface:
-                print("❌ No suitable network interface found")
+                print(" No suitable network interface found")
                 return
 
-            print("🚀 INSTRON UDP FORWARDER WITH LOGGING")
+            print(" INSTRON UDP FORWARDER WITH LOGGING")
             print("=" * 45)
-            print(f"📡 Interface: {self.interface}")
-            print(f"📤 Sending to Camera: {self.camera_ip}:{self.camera_port}")
-            print(f"🎯 Watching for Instron button events...")
-            print(f"🟢 START events → UDP broadcast")
-            print(f"🔴 STOP events → UDP broadcast")
-            print(f"📊 Session logging enabled")
+            print(f" Interface: {self.interface}")
+            print(f" Sending to Camera: {self.camera_ip}:{self.camera_port}")
+            print(f" Watching for Instron button events...")
+            print(f" START events → UDP broadcast")
+            print(f" STOP events → UDP broadcast")
+            print(f" Session logging enabled")
             print("Press Ctrl+C to stop forwarding and return to menu")
             print("=" * 45)
 
@@ -337,22 +337,22 @@ class InstronUDPForwarder:
                 while self.capturing and not self.forwarding_interrupted:
                     time.sleep(0.1)
             except KeyboardInterrupt:
-                print("\n🛑 Ctrl+C detected, stopping forwarding...")
+                print("\n Ctrl+C detected, stopping forwarding...")
                 self.forwarding_interrupted = True
 
             # Ensure clean shutdown of forwarding only
             self.stop_forwarding()
 
             if self.forwarding_interrupted:
-                print("✅ Forwarding stopped - returning to main menu")
+                print(" Forwarding stopped - returning to main menu")
 
         except KeyboardInterrupt:
-            print("\n🛑 Keyboard interrupt, stopping forwarding...")
+            print("\n Keyboard interrupt, stopping forwarding...")
             self.forwarding_interrupted = True
             self.stop_forwarding()
         except Exception as e:
-            print(f"❌ Forwarding error: {e}")
-            print("💡 Make sure you're running as Administrator")
+            print(f" Forwarding error: {e}")
+            print(" Make sure you're running as Administrator")
             self.stop_forwarding()
 
     def stats_monitor(self):
@@ -364,14 +364,14 @@ class InstronUDPForwarder:
                 elapsed = time.time() - self.start_time
                 rate = self.packets_processed / elapsed if elapsed > 0 else 0
 
-                print(f"📊 Stats: {self.packets_processed} packets, "
+                print(f" Stats: {self.packets_processed} packets, "
                       f"{self.events_forwarded} events, "
                       f"{rate:.1f} pkt/sec, "
                       f"State: {self.current_state}")
 
     def stop_forwarding(self):
         """Stop forwarding with enhanced cleanup - only stops forwarding, not app"""
-        print(f"\n🛑 STOPPING FORWARDER...")
+        print(f"\n STOPPING FORWARDER...")
 
         # Set flags to stop forwarding operations
         self.capturing = False
@@ -380,35 +380,35 @@ class InstronUDPForwarder:
         if self.sniffer:
             try:
                 self.sniffer.stop()
-                print("✅ Packet sniffer stopped")
+                print(" Packet sniffer stopped")
             except Exception as e:
-                print(f"⚠️ Sniffer stop error: {e}")
+                print(f" Sniffer stop error: {e}")
 
         # End current session
         self.end_forwarding_session()
 
-        print(f"\n🛑 FORWARDER STOPPED")
+        print(f"\n FORWARDER STOPPED")
         print("=" * 30)
 
         if self.start_time:
             elapsed = time.time() - self.start_time
             rate = self.packets_processed / elapsed if elapsed > 0 else 0
 
-            print(f"⏱️  Runtime: {elapsed:.1f} seconds")
-            print(f"📦 Packets processed: {self.packets_processed}")
-            print(f"🎯 Events forwarded: {self.events_forwarded}")
-            print(f"📊 Average rate: {rate:.1f} packets/sec")
+            print(f"  Runtime: {elapsed:.1f} seconds")
+            print(f" Packets processed: {self.packets_processed}")
+            print(f" Events forwarded: {self.events_forwarded}")
+            print(f" Average rate: {rate:.1f} packets/sec")
 
-        print("✅ Forwarding session ended - returning to menu")
+        print(" Forwarding session ended - returning to menu")
 
     def show_final_log_locations(self):
         """Show log file locations when app is shutting down"""
-        print(f"\n📁 LOG FILE LOCATIONS:")
+        print(f"\n LOG FILE LOCATIONS:")
         print("=" * 40)
-        print(f"📂 Log Directory: {self.log_directory}")
+        print(f" Log Directory: {self.log_directory}")
 
         if self.session_logs:
-            print(f"📊 Total Sessions Recorded: {len(self.session_logs)}")
+            print(f" Total Sessions Recorded: {len(self.session_logs)}")
 
             # Show recent log files
             try:
@@ -418,22 +418,22 @@ class InstronUDPForwarder:
                         log_files.append(file)
 
                 if log_files:
-                    print(f"📄 Recent Log Files:")
+                    print(f" Recent Log Files:")
                     for log_file in sorted(log_files)[-5:]:  # Show last 5 files
                         file_path = os.path.join(self.log_directory, log_file)
                         file_size = os.path.getsize(file_path)
                         print(f"   • {log_file} ({file_size:,} bytes)")
                 else:
-                    print(f"📄 No log files found")
+                    print(f" No log files found")
 
             except Exception as e:
-                print(f"⚠️ Error listing log files: {e}")
+                print(f" Error listing log files: {e}")
         else:
-            print(f"📄 No sessions recorded in this run")
+            print(f" No sessions recorded in this run")
 
         print("=" * 40)
-        print("👋 Goodbye!")
-        print("📁 All log files saved in the directory above")
+        print(" Goodbye!")
+        print(" All log files saved in the directory above")
 
     def auto_save_session_log(self):
         """Automatically save session log with microsecond timestamps"""
@@ -483,19 +483,19 @@ class InstronUDPForwarder:
                         'total_events_detail': events_detail
                     })
 
-            print(f"💾 Session auto-saved to: {filepath}")
+            print(f" Session auto-saved to: {filepath}")
 
         except Exception as e:
-            print(f"❌ Auto-save failed: {e}")
+            print(f" Auto-save failed: {e}")
 
     def export_detailed_logs(self):
         """Export detailed event logs with format choice"""
         if not self.session_logs:
-            print("❌ No sessions to export!")
+            print(" No sessions to export!")
             return
 
         # Ask user for format preference
-        print("\n📁 EXPORT FORMAT OPTIONS:")
+        print("\n EXPORT FORMAT OPTIONS:")
         print("1. CSV files (Excel compatible)")
         print("2. TXT files (human readable)")
         print("3. Both CSV and TXT")
@@ -503,7 +503,7 @@ class InstronUDPForwarder:
         format_choice = input("Choose format (1-3): ").strip()
 
         if format_choice not in ['1', '2', '3']:
-            print("❌ Invalid choice")
+            print(" Invalid choice")
             return
 
         try:
@@ -517,7 +517,7 @@ class InstronUDPForwarder:
                 self._export_txt_logs(timestamp)
 
         except Exception as e:
-            print(f"❌ Export failed: {e}")
+            print(f" Export failed: {e}")
 
     def _export_csv_logs(self, timestamp):
         """Export CSV logs with microsecond timestamps"""
@@ -576,8 +576,8 @@ class InstronUDPForwarder:
                         'instron_state': event['instron_state']
                     })
 
-        print(f"✅ CSV Sessions exported to: {session_path}")
-        print(f"✅ CSV Events exported to: {event_path}")
+        print(f" CSV Sessions exported to: {session_path}")
+        print(f" CSV Events exported to: {event_path}")
 
     def _export_txt_logs(self, timestamp):
         """Export human-readable TXT logs"""
@@ -630,8 +630,8 @@ class InstronUDPForwarder:
                         event_dt = datetime.strptime(event['timestamp'], '%Y-%m-%d %H:%M:%S.%f')
                         event_microsec = event_dt.strftime('%Y-%m-%d %H:%M:%S.%f')
 
-                        status = "✅ SUCCESS" if event['success'] else "❌ FAILED"
-                        emoji = "🟢" if event['event_type'] == "START" else "🔴"
+                        status = " SUCCESS" if event['success'] else " FAILED"
+                        emoji = "" if event['event_type'] == "START" else ""
 
                         txtfile.write(f"  Event {i:2d}: {emoji} {event['event_type']} at {event_microsec}\n")
                         txtfile.write(f"           Status: {status}\n")
@@ -641,16 +641,16 @@ class InstronUDPForwarder:
 
                 txtfile.write("=" * 50 + "\n")
 
-        print(f"✅ TXT Sessions exported to: {session_path}")
-        print(f"✅ TXT Events exported to: {event_path}")
+        print(f" TXT Sessions exported to: {session_path}")
+        print(f" TXT Events exported to: {event_path}")
 
     def show_session_statistics(self):
         """Show detailed session statistics"""
         if not self.session_logs:
-            print("❌ No sessions recorded yet!")
+            print(" No sessions recorded yet!")
             return
 
-        print("\n📊 FORWARDER SESSION STATISTICS")
+        print("\n FORWARDER SESSION STATISTICS")
         print("=" * 45)
 
         total_sessions = len(self.session_logs)
@@ -658,7 +658,7 @@ class InstronUDPForwarder:
         total_packets = sum(s.get('final_packets_processed', 0) for s in self.session_logs)
         total_events = sum(s.get('final_events_forwarded', 0) for s in self.session_logs)
 
-        print(f"📈 Summary:")
+        print(f" Summary:")
         print(f"   Total Sessions: {total_sessions}")
         print(f"   Total Runtime: {self.format_duration(total_duration)}")
         print(f"   Total Packets: {total_packets:,}")
@@ -668,7 +668,7 @@ class InstronUDPForwarder:
             print(f"   Avg Packets/sec: {total_packets / total_duration:.1f}")
             print(f"   Avg Events/min: {(total_events / total_duration) * 60:.1f}")
 
-        print(f"\n📋 Recent Sessions:")
+        print(f"\n Recent Sessions:")
         print(f"{'ID':<4} {'Start Time':<20} {'Duration':<12} {'Packets':<8} {'Events':<8}")
         print("-" * 65)
 
@@ -682,7 +682,7 @@ class InstronUDPForwarder:
 
     def test_udp_broadcast(self):
         """Test UDP broadcasting with logging"""
-        print("🧪 TESTING UDP BROADCAST WITH LOGGING")
+        print(" TESTING UDP BROADCAST WITH LOGGING")
         print("-" * 40)
 
         # Start a test session
@@ -694,12 +694,12 @@ class InstronUDPForwarder:
         for event in test_events:
             timestamp = datetime.now()
             self.send_trigger(event, timestamp)
-            print(f"✅ Sent test {event} event")
+            print(f" Sent test {event} event")
             time.sleep(1)
 
-        print("🧪 UDP test complete")
-        print("📡 Check camera computer for received messages")
-        print("📊 Events logged in current session")
+        print(" UDP test complete")
+        print(" Check camera computer for received messages")
+        print(" Events logged in current session")
 
     def manual_trigger(self):
         """Manually send triggers for testing with logging"""
@@ -708,7 +708,7 @@ class InstronUDPForwarder:
             self.start_new_forwarding_session()
 
         while True:
-            print("\n🎮 MANUAL TRIGGER MODE (with logging)")
+            print("\n MANUAL TRIGGER MODE (with logging)")
             print("1. Send START")
             print("2. Send STOP")
             print("3. View current session")
@@ -722,18 +722,18 @@ class InstronUDPForwarder:
                 self.send_trigger("STOP", datetime.now())
             elif choice == "3":
                 if self.current_session:
-                    print(f"\n📊 Current Session #{self.current_session['session_id']}:")
+                    print(f"\n Current Session #{self.current_session['session_id']}:")
                     print(f"   Started: {self.current_session['start_timestamp_str']}")
                     print(f"   Events sent: {len(self.current_session['events_sent'])}")
                     print(f"   Target: {self.current_session['camera_target']}")
                 else:
-                    print("❌ No active session")
+                    print(" No active session")
             elif choice == "4":
                 if self.current_session:
                     self.end_forwarding_session()
                 break
             else:
-                print("❌ Invalid choice")
+                print(" Invalid choice")
 
 
 def main():
@@ -762,15 +762,15 @@ def main():
     except Exception:
         pass
 
-    print("🚀 INSTRON UDP FORWARDER WITH ENHANCED LOGGING")
+    print(" INSTRON UDP FORWARDER WITH ENHANCED LOGGING")
     print("=" * 50)
-    print("📡 Play Icon: Forwards Instron button events via UDP")
-    print("📊 Enhanced with session logging and statistics")
-    print("🔄 Ctrl+C in forwarding mode returns to menu")
-    print("🛑 Ctrl+C in menu shuts down app (shows log locations)")
-    print("🎯 Install this on the Frame Computer")
+    print(" Play Icon: Forwards Instron button events via UDP")
+    print(" Enhanced with session logging and statistics")
+    print(" Ctrl+C in forwarding mode returns to menu")
+    print(" Ctrl+C in menu shuts down app (shows log locations)")
+    print(" Install this on the Frame Computer")
     if os.path.exists("play.ico"):
-        print("▶️  Icon: play.ico loaded")
+        print("  Icon: play.ico loaded")
     print()
 
     forwarder = InstronUDPForwarder()
@@ -781,13 +781,13 @@ def main():
     try:
         while not forwarder.app_shutdown_requested:
             print("\nChoose action:")
-            print("▶️  1. Start UDP Forwarding (Ctrl+C returns to menu)")
-            print("🧪 2. Test UDP Broadcast")
-            print("🎮 3. Manual Trigger Mode")
-            print("🔍 4. Check Network Interface")
-            print("📊 5. View Session Statistics")
-            print("📁 6. Export Detailed Logs")
-            print("❌ 7. Exit (shows log file locations)")
+            print("  1. Start UDP Forwarding (Ctrl+C returns to menu)")
+            print(" 2. Test UDP Broadcast")
+            print(" 3. Manual Trigger Mode")
+            print(" 4. Check Network Interface")
+            print(" 5. View Session Statistics")
+            print(" 6. Export Detailed Logs")
+            print(" 7. Exit (shows log file locations)")
 
             choice = input("\nChoice (1-7): ").strip()
 
@@ -805,9 +805,9 @@ def main():
             elif choice == "4":
                 interface = forwarder.find_instron_interface()
                 if interface:
-                    print(f"✅ Found interface: {interface}")
+                    print(f" Found interface: {interface}")
                 else:
-                    print("❌ No Instron interface detected")
+                    print(" No Instron interface detected")
 
             elif choice == "5":
                 forwarder.show_session_statistics()
@@ -816,21 +816,21 @@ def main():
                 forwarder.export_detailed_logs()
 
             elif choice == "7":
-                print("🛑 Exiting application...")
+                print(" Exiting application...")
                 forwarder.show_final_log_locations()
                 break
 
             else:
-                print("❌ Invalid choice")
+                print(" Invalid choice")
 
             if not forwarder.app_shutdown_requested and not forwarder.forwarding_interrupted:
                 input("\nPress Enter to continue...")
 
     except KeyboardInterrupt:
-        print("\n🛑 Exiting application...")
+        print("\n Exiting application...")
         forwarder.show_final_log_locations()
     except Exception as e:
-        print(f"❌ Application error: {e}")
+        print(f" Application error: {e}")
         forwarder.show_final_log_locations()
 
 

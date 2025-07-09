@@ -175,7 +175,7 @@ class UniversalClickTimer:
 
         # Main overlay button - smaller
         self.overlay_button = tk.Button(pos_frame,
-                                        text="📸 Screen Overlay",
+                                        text=" Screen Overlay",
                                         command=self.show_screen_overlay,
                                         bg="#4CAF50", fg="white",
                                         font=("Arial", 10, "bold"),
@@ -194,7 +194,7 @@ class UniversalClickTimer:
                   command=self.manual_position_entry,
                   bg="#2196F3", fg="white", font=("Arial", 8), width=10).pack(side=tk.LEFT, padx=2)
 
-        self.test_button = tk.Button(alt_frame, text="🎯 Test",
+        self.test_button = tk.Button(alt_frame, text=" Test",
                                      command=self.test_click,
                                      bg="#FF9800", fg="white",
                                      font=("Arial", 8), width=10,
@@ -202,7 +202,7 @@ class UniversalClickTimer:
         self.test_button.pack(side=tk.RIGHT, padx=2)
 
         # Compact position display
-        self.position_label = tk.Label(pos_frame, text="❌ No position set",
+        self.position_label = tk.Label(pos_frame, text=" No position set",
                                        bg="#f0f0f0", fg="#f44336",
                                        font=("Arial", 9), wraplength=400)
         self.position_label.pack(pady=3)
@@ -250,7 +250,7 @@ class UniversalClickTimer:
                       width=6, height=1).pack(side=tk.LEFT, padx=1)
 
         # Compact time confirmation
-        self.confirm_time_button = tk.Button(time_frame, text="✓ Confirm Time",
+        self.confirm_time_button = tk.Button(time_frame, text=" Confirm Time",
                                              command=self.confirm_time,
                                              bg="#2196F3", fg="white",
                                              font=("Arial", 9, "bold"),
@@ -282,7 +282,7 @@ class UniversalClickTimer:
         control_frame = tk.Frame(self.root, bg="#f0f0f0")
         control_frame.pack(pady=2)
 
-        self.schedule_button = tk.Button(control_frame, text="🚀 START",
+        self.schedule_button = tk.Button(control_frame, text=" START",
                                          command=self.schedule_click,
                                          bg="#4CAF50", fg="white",
                                          font=("Arial", 12, "bold"),
@@ -290,7 +290,7 @@ class UniversalClickTimer:
                                          state="disabled", cursor="hand2")
         self.schedule_button.pack(side=tk.LEFT, padx=5)
 
-        self.cancel_button = tk.Button(control_frame, text="❌ Cancel",
+        self.cancel_button = tk.Button(control_frame, text=" Cancel",
                                        command=self.cancel_schedule,
                                        bg="#f44336", fg="white",
                                        font=("Arial", 10, "bold"),
@@ -323,7 +323,7 @@ class UniversalClickTimer:
 
     def set_click_position(self, position):
         self.click_position = position
-        self.position_label.config(text=f"✅ Position set: ({position[0]}, {position[1]})",
+        self.position_label.config(text=f" Position set: ({position[0]}, {position[1]})",
                                    fg="#4CAF50")
         self.status_label.config(text="Ready to schedule click", fg="#4CAF50")
         self.schedule_button.config(state="normal")
@@ -447,7 +447,7 @@ class UniversalClickTimer:
                 wait_text = f"{seconds}s"
 
             # Compact preview text
-            preview_text = f"✅ {target_time.strftime('%H:%M:%S.%f')[:-3]}{tomorrow_text} (wait: {wait_text})"
+            preview_text = f" {target_time.strftime('%H:%M:%S.%f')[:-3]}{tomorrow_text} (wait: {wait_text})"
 
             # Store confirmed time
             self.confirmed_time = target_time
@@ -458,10 +458,10 @@ class UniversalClickTimer:
 
             # Update status and enable start button
             if self.click_position:
-                self.status_label.config(text="✅ Ready! Click START to begin countdown", fg="#4CAF50")
+                self.status_label.config(text=" Ready! Click START to begin countdown", fg="#4CAF50")
                 self.schedule_button.config(state="normal")
             else:
-                self.status_label.config(text="⚠️ Time set - need click position", fg="#FF9800")
+                self.status_label.config(text=" Time set - need click position", fg="#FF9800")
 
         except ValueError:
             messagebox.showerror("Invalid Time",
@@ -523,9 +523,9 @@ class UniversalClickTimer:
             if total_seconds > 60:
                 minutes = int(total_seconds // 60)
                 seconds = int(total_seconds % 60)
-                self.countdown_label.config(text=f"⏰ Clicking in: {minutes:02d}:{seconds:02d}")
+                self.countdown_label.config(text=f" Clicking in: {minutes:02d}:{seconds:02d}")
             else:
-                self.countdown_label.config(text=f"⏰ Clicking in: {seconds:02d}.{milliseconds:03d}s")
+                self.countdown_label.config(text=f" Clicking in: {seconds:02d}.{milliseconds:03d}s")
 
             # Sleep with appropriate precision
             if remaining.total_seconds() > 1:
@@ -545,7 +545,7 @@ class UniversalClickTimer:
 
             # Update display
             click_time = datetime.datetime.now().strftime('%H:%M:%S.%f')[:-3]
-            self.countdown_label.config(text=f"✅ Clicked at {click_time}!")
+            self.countdown_label.config(text=f" Clicked at {click_time}!")
             self.status_label.config(text=f"Click performed at ({position[0]}, {position[1]})",
                                      fg="#4CAF50")
 
@@ -566,11 +566,11 @@ class UniversalClickTimer:
         self.confirm_time_button.config(state="normal")
 
         if self.click_position and self.confirmed_time:
-            self.status_label.config(text="✅ Ready! Click START COUNTDOWN to begin", fg="#4CAF50")
+            self.status_label.config(text=" Ready! Click START COUNTDOWN to begin", fg="#4CAF50")
         elif self.click_position:
-            self.status_label.config(text="⚠️ Position set - confirm time to continue", fg="#FF9800")
+            self.status_label.config(text=" Position set - confirm time to continue", fg="#FF9800")
         elif self.confirmed_time:
-            self.status_label.config(text="⚠️ Time confirmed - still need click position", fg="#FF9800")
+            self.status_label.config(text=" Time confirmed - still need click position", fg="#FF9800")
         else:
             self.status_label.config(text="Ready - Select click position and confirm time", fg="#FF9800")
 
