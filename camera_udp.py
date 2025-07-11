@@ -1,6 +1,7 @@
+import datetime as dt
 import tkinter as tk
-from tkinter import ttk, messagebox
-import datetime
+from tkinter import messagebox
+from datetime import datetime
 import time
 import threading
 import pyautogui
@@ -31,6 +32,12 @@ class ClockSyncManager:
         self.round_trip_times = []
         self.time_differences = []
 
+        # Enhanced sync settings
+        self.max_measurements = 50  # Keep more measurements for better accuracy
+        self.min_measurements_for_sync = 5  # Require more measurements before updating
+        self.outlier_threshold = 2.0  # More aggressive outlier removal
+        self.force_sync_samples = 10  # Take multiple samples during force sync
+
     def start_sync_service(self):
         """Start the clock sync service"""
         try:
@@ -43,11 +50,11 @@ class ClockSyncManager:
             sync_thread = threading.Thread(target=self._sync_listener, daemon=True)
             sync_thread.start()
 
-            print(f"🕐 Clock sync service started on port {self.sync_port}")
+            print(f"✓ Clock sync service started on port {self.sync_port}")
             return True
 
         except Exception as e:
-            print(f"❌ Clock sync service failed to start: {e}")
+            print(f"✗ Clock sync service failed to start: {e}")
             return False
 
     def stop_sync_service(self):
@@ -67,20 +74,25 @@ class ClockSyncManager:
                 continue
             except Exception as e:
                 if self.sync_listening:
-                    print(f"⚠️ Sync listener error: {e}")
+                    print(f"⚠ Sync listener error: {e}")
                 break
 
     def _handle_sync_message(self, data, addr):
-        """Handle incoming sync messages"""
+        """Handle incoming sync messages with improved timing - FIXED VERSION"""
         try:
+            # Capture receive timestamp immediately
+            receive_time = time.time()
+
             message = json.loads(data.decode('utf-8'))
 
             if message['type'] == 'sync_request':
-                # Respond with our timestamp
+                # Respond with our timestamp immediately
+                response_time = time.time()
                 response = {
                     'type': 'sync_response',
                     'original_timestamp': message['timestamp'],
-                    'response_timestamp': time.time(),
+                    'response_timestamp': response_time,
+                    'receive_timestamp': receive_time,  # When we received the request
                     'responder': 'forwarder' if self.is_forwarder else 'clicker'
                 }
 
@@ -90,56 +102,164 @@ class ClockSyncManager:
                 )
 
             elif message['type'] == 'sync_response':
-                # Calculate time difference
+                # Calculate time difference with improved algorithm
                 current_time = time.time()
+
+                # Calculate round trip time
                 round_trip = current_time - message['original_timestamp']
-                estimated_one_way = round_trip / 2
 
-                # Remote time when we received response
-                remote_time_at_response = message['response_timestamp']
-                # Our time when remote sent response (estimated)
-                our_time_at_remote_response = current_time - estimated_one_way
+                # Use receive timestamp if available for better accuracy
+                if 'receive_timestamp' in message:
+                    # More accurate: use actual receive time at remote
+                    processing_delay = message['response_timestamp'] - message['receive_timestamp']
+                    one_way_trip = (round_trip - processing_delay) / 2
+                    remote_time_when_received = message['receive_timestamp']
+                    our_time_when_remote_received = message['original_timestamp'] + one_way_trip
+                    time_diff = remote_time_when_received - our_time_when_remote_received
+                else:
+                    # Fallback to simple method
+                    estimated_one_way = round_trip / 2
+                    remote_time_at_response = message['response_timestamp']
+                    our_time_at_remote_response = current_time - estimated_one_way
+                    time_diff = remote_time_at_response - our_time_at_remote_response
 
-                # Time difference: positive means remote is ahead
-                time_diff = remote_time_at_response - our_time_at_remote_response
+                # Only accept measurements with reasonable round trip times
+                if round_trip < 0.1:  # Less than 100ms round trip
+                    self.round_trip_times.append(round_trip)
+                    self.time_differences.append(time_diff)
 
-                self.round_trip_times.append(round_trip)
-                self.time_differences.append(time_diff)
+                    # Keep only recent measurements
+                    if len(self.time_differences) > self.max_measurements:
+                        self.time_differences.pop(0)
+                        self.round_trip_times.pop(0)
 
-                # Keep only recent measurements
-                if len(self.time_differences) > 20:
-                    self.time_differences.pop(0)
-                    self.round_trip_times.pop(0)
+                    # Update offset with improved filtering
+                    if len(self.time_differences) >= self.min_measurements_for_sync:
+                        self._update_time_offset()
 
-                # Update offset with filtered average
-                if len(self.time_differences) >= 3:
-                    # Remove outliers and average
-                    filtered_diffs = self._filter_outliers(self.time_differences)
-                    self.time_offset = statistics.mean(filtered_diffs)
-                    self.sync_accuracy = statistics.stdev(filtered_diffs) if len(filtered_diffs) > 1 else 0
+                    # FIX: Use datetime instead of datetime.datetime
+                    self.last_sync_time = datetime.now()
 
-                self.last_sync_time = datetime.datetime.now()
+                    print(f"🕐 Sync measurement: offset={time_diff * 1000:+.1f}ms, rtt={round_trip * 1000:.1f}ms")
+                else:
+                    print(f"⚠ Discarded sync measurement: RTT too high ({round_trip * 1000:.1f}ms)")
 
         except Exception as e:
-            print(f"⚠️ Sync message handling error: {e}")
+            print(f"⚠ Sync message handling error: {e}")
 
-    def _filter_outliers(self, values):
-        """Remove outliers using IQR method"""
+    # Fix 3: Replace the format_sync_status method in ClockSyncManager:
+
+    def format_sync_status(self):
+        """Format sync status for display - FIXED VERSION"""
+        if not self.last_sync_time:
+            return "⚠ No sync data available"
+
+        # FIX: Use datetime instead of datetime.datetime
+        age = (datetime.now() - self.last_sync_time).total_seconds()
+        offset_ms = self.time_offset * 1000
+        accuracy_ms = self.sync_accuracy * 1000 if self.sync_accuracy else 0
+
+        status_emoji = "✅" if abs(offset_ms) < 50 and accuracy_ms < 10 else "⚠" if abs(offset_ms) < 100 else "❌"
+
+        return f"""{status_emoji} Clock Sync Status:
+       Offset: {offset_ms:+.1f}ms (remote vs local)
+       Accuracy: ±{accuracy_ms:.1f}ms
+       Last sync: {age:.0f}s ago
+       Measurements: {len(self.time_differences)} ({len(self._advanced_filter_outliers(self.time_differences))} filtered)"""
+
+    def _update_time_offset(self):
+        """Update time offset with improved filtering"""
+        if len(self.time_differences) < self.min_measurements_for_sync:
+            return
+
+        # Use multiple filtering techniques
+        filtered_diffs = self._advanced_filter_outliers(self.time_differences)
+
+        if len(filtered_diffs) >= 3:
+            # Use median for robustness against outliers
+            old_offset = self.time_offset
+            self.time_offset = statistics.median(filtered_diffs)
+            self.sync_accuracy = statistics.stdev(filtered_diffs) if len(filtered_diffs) > 1 else 0
+
+            offset_change = abs(self.time_offset - old_offset) * 1000
+            if offset_change > 10:  # Significant change
+                print(
+                    f"🔄 Clock offset updated: {old_offset * 1000:+.1f}ms → {self.time_offset * 1000:+.1f}ms (change: {offset_change:.1f}ms)")
+
+    def _advanced_filter_outliers(self, values):
+        """Advanced outlier filtering using multiple methods"""
         if len(values) < 4:
             return values
 
+        # Method 1: IQR filtering
         sorted_values = sorted(values)
         q1 = sorted_values[len(values) // 4]
         q3 = sorted_values[3 * len(values) // 4]
         iqr = q3 - q1
 
-        lower_bound = q1 - 1.5 * iqr
-        upper_bound = q3 + 1.5 * iqr
+        lower_bound = q1 - self.outlier_threshold * iqr
+        upper_bound = q3 + self.outlier_threshold * iqr
 
-        return [v for v in values if lower_bound <= v <= upper_bound]
+        iqr_filtered = [v for v in values if lower_bound <= v <= upper_bound]
+
+        # Method 2: Standard deviation filtering
+        if len(iqr_filtered) > 3:
+            mean_val = statistics.mean(iqr_filtered)
+            std_val = statistics.stdev(iqr_filtered)
+
+            # Keep values within 2 standard deviations
+            std_filtered = [v for v in iqr_filtered if abs(v - mean_val) <= 2 * std_val]
+
+            return std_filtered if len(std_filtered) >= 3 else iqr_filtered
+
+        return iqr_filtered
+
+    def force_sync_with_multiple_samples(self, remote_ip, samples=None):
+        """Force sync with multiple rapid samples for better accuracy"""
+        if not self.sync_socket:
+            return False
+
+        samples = samples or self.force_sync_samples
+        print(f"🔄 Starting force sync with {samples} samples...")
+
+        successful_samples = 0
+        start_time = time.time()
+
+        for i in range(samples):
+            try:
+                # Send sync request
+                request = {
+                    'type': 'sync_request',
+                    'timestamp': time.time(),
+                    'sender': 'forwarder' if self.is_forwarder else 'clicker',
+                    'sample_number': i + 1,
+                    'total_samples': samples
+                }
+
+                self.sync_socket.sendto(
+                    json.dumps(request).encode('utf-8'),
+                    (remote_ip, self.sync_port)
+                )
+
+                successful_samples += 1
+
+                # Small delay between samples to avoid overwhelming
+                if i < samples - 1:
+                    time.sleep(0.1)
+
+            except Exception as e:
+                print(f"⚠ Force sync sample {i + 1} failed: {e}")
+
+        # Wait a bit for responses to come back
+        time.sleep(1.0)
+
+        elapsed = time.time() - start_time
+        print(f"✓ Force sync completed: {successful_samples}/{samples} samples sent in {elapsed:.1f}s")
+
+        return successful_samples > 0
 
     def sync_with_remote(self, remote_ip):
-        """Actively sync with remote computer"""
+        """Regular sync with remote computer (single sample)"""
         if not self.sync_socket:
             return False
 
@@ -159,7 +279,7 @@ class ClockSyncManager:
             return True
 
         except Exception as e:
-            print(f"❌ Sync request failed: {e}")
+            print(f"⚠ Sync request failed: {e}")
             return False
 
     def get_synchronized_timestamp(self):
@@ -174,25 +294,64 @@ class ClockSyncManager:
             'sync_accuracy_ms': self.sync_accuracy * 1000 if self.sync_accuracy else None,
             'last_sync': self.last_sync_time.isoformat() if self.last_sync_time else None,
             'round_trip_avg_ms': statistics.mean(self.round_trip_times) * 1000 if self.round_trip_times else None,
-            'measurements_count': len(self.time_differences)
+            'round_trip_min_ms': min(self.round_trip_times) * 1000 if self.round_trip_times else None,
+            'round_trip_max_ms': max(self.round_trip_times) * 1000 if self.round_trip_times else None,
+            'measurements_count': len(self.time_differences),
+            'measurements_filtered': len(
+                self._advanced_filter_outliers(self.time_differences)) if self.time_differences else 0
         }
 
-    def format_sync_status(self):
-        """Format sync status for display"""
-        if not self.last_sync_time:
-            return "🔴 No sync data available"
+    def reset_sync_data(self):
+        """Reset all sync measurements and start fresh"""
+        print("🔄 Resetting all sync data...")
+        self.time_offset = 0.0
+        self.sync_accuracy = None
+        self.last_sync_time = None
+        self.round_trip_times.clear()
+        self.time_differences.clear()
+        print("✓ Sync data reset - ready for fresh measurements")
 
-        age = (datetime.datetime.now() - self.last_sync_time).total_seconds()
-        offset_ms = self.time_offset * 1000
-        accuracy_ms = self.sync_accuracy * 1000 if self.sync_accuracy else 0
+    def get_detailed_sync_stats(self):
+        """Get detailed statistics for troubleshooting"""
+        if not self.time_differences:
+            return "No sync data available"
 
-        status_emoji = "🟢" if abs(offset_ms) < 50 and accuracy_ms < 10 else "🟡" if abs(offset_ms) < 100 else "🔴"
+        stats = []
+        stats.append(f"📊 DETAILED SYNC STATISTICS")
+        stats.append(f"{'=' * 40}")
+        stats.append(f"Total measurements: {len(self.time_differences)}")
+        stats.append(f"Filtered measurements: {len(self._advanced_filter_outliers(self.time_differences))}")
+        stats.append(f"Current offset: {self.time_offset * 1000:+.2f}ms")
 
-        return f"""{status_emoji} Clock Sync Status:
-   Offset: {offset_ms:+.1f}ms (remote vs local)
-   Accuracy: ±{accuracy_ms:.1f}ms
-   Last sync: {age:.0f}s ago
-   Measurements: {len(self.time_differences)}"""
+        if self.sync_accuracy:
+            stats.append(f"Accuracy (std dev): ±{self.sync_accuracy * 1000:.2f}ms")
+
+        if self.round_trip_times:
+            rtt_ms = [rtt * 1000 for rtt in self.round_trip_times]
+            stats.append(f"Round trip times (ms):")
+            stats.append(f"  Min: {min(rtt_ms):.2f}")
+            stats.append(f"  Max: {max(rtt_ms):.2f}")
+            stats.append(f"  Avg: {statistics.mean(rtt_ms):.2f}")
+            stats.append(f"  Med: {statistics.median(rtt_ms):.2f}")
+
+        if self.time_differences:
+            offset_ms = [diff * 1000 for diff in self.time_differences]
+            filtered_ms = [diff * 1000 for diff in self._advanced_filter_outliers(self.time_differences)]
+
+            stats.append(f"Time differences (all, ms):")
+            stats.append(f"  Min: {min(offset_ms):+.2f}")
+            stats.append(f"  Max: {max(offset_ms):+.2f}")
+            stats.append(f"  Avg: {statistics.mean(offset_ms):+.2f}")
+            stats.append(f"  Med: {statistics.median(offset_ms):+.2f}")
+
+            if filtered_ms:
+                stats.append(f"Time differences (filtered, ms):")
+                stats.append(f"  Min: {min(filtered_ms):+.2f}")
+                stats.append(f"  Max: {max(filtered_ms):+.2f}")
+                stats.append(f"  Avg: {statistics.mean(filtered_ms):+.2f}")
+                stats.append(f"  Med: {statistics.median(filtered_ms):+.2f}")
+
+        return "\n".join(stats)
 
 
 class ScreenOverlay:
@@ -204,7 +363,7 @@ class ScreenOverlay:
 
         # Create fullscreen overlay window
         self.overlay = tk.Toplevel()
-        emoji = "🟢" if button_type == "START" else "🔴"
+        emoji = "" if button_type == "START" else ""
         self.overlay.title(f"Select {emoji} {button_type} Click Position")
         self.overlay.configure(bg="black", cursor="crosshair")
 
@@ -281,7 +440,7 @@ class ScreenOverlay:
         self.screen_label.config(image=self.photo)
 
     def confirm_selection(self):
-        emoji = "🟢" if self.button_type == "START" else "🔴"
+        emoji = "" if self.button_type == "START" else ""
         result = messagebox.askyesno("Confirm Position",
                                      f"{emoji} {self.button_type} click position selected: {self.selected_position}\n\n"
                                      f"Use this position for {self.button_type} button clicks?",
@@ -308,17 +467,22 @@ class ScreenOverlay:
 
 
 class UDPTriggeredClickTimerWithLogging:
+    # Replace the __init__ method and create_widgets methods in your camera_udp.py with these compact versions:
+
     def __init__(self, root):
         self.root = root
-        self.root.title("UDP Triggered Click Timer with Session Logging & Clock Sync")
-        self.root.geometry("520x1100")  # Slightly taller for sync status
+        self.root.title("UDP Click Timer - Compact Layout")
+        self.root.geometry("350x800")  # More reasonable size
         self.root.configure(bg="#f0f0f0")
         self.root.resizable(True, True)
 
-        # Set window icon - handle both local and PyInstaller
+        # Set minimum size
+        self.root.minsize(350, 600)
+
+        # Set window icon
         self.set_window_icon()
 
-        # Initialize variables
+        # Initialize variables (keep all existing variables)
         self.start_click_position = None
         self.stop_click_position = None
         self.udp_listening = False
@@ -331,18 +495,15 @@ class UDPTriggeredClickTimerWithLogging:
         self.last_trigger_time = None
         self.events_received = 0
 
-        # CLOCK SYNC - NEW FUNCTIONALITY
-        self.forwarder_ip = "192.168.1.2"  # Configure this to your forwarder computer IP
+        # CLOCK SYNC
+        self.forwarder_ip = "192.168.1.2"
         self.sync_manager = ClockSyncManager(is_forwarder=False)
         self.sync_thread = None
 
-        # SESSION LOGGING - Enhanced with sync
+        # SESSION LOGGING
         self.current_session = None
         self.session_logs = []
         self.log_directory = str(Path.home() / "SpinView_Click_Logs")
-
-        # Timing accuracy - capture timestamps as close to click as possible
-        self.high_precision_timing = True
 
         # Auto-click state
         self.auto_click_enabled = False
@@ -350,12 +511,318 @@ class UDPTriggeredClickTimerWithLogging:
         # Disable pyautogui failsafe
         pyautogui.FAILSAFE = False
 
-        self.create_widgets()
+        # Create scrollable interface
+        self.create_scrollable_interface()
         self.update_displays()
         self.ensure_log_directory()
 
         # Start clock sync
         self.start_clock_sync()
+
+        # Add this for window management
+        self.diagnostic_windows = []  # Track open diagnostic windows
+
+    def create_scrollable_interface(self):
+        """Create a scrollable interface with compact layout"""
+
+        # Create main canvas and scrollbar
+        self.main_canvas = tk.Canvas(self.root, bg="#f0f0f0")
+        self.scrollbar = tk.Scrollbar(self.root, orient="vertical", command=self.main_canvas.yview)
+        self.scrollable_frame = tk.Frame(self.main_canvas, bg="#f0f0f0")
+
+        # Configure scrolling
+        self.scrollable_frame.bind(
+            "<Configure>",
+            lambda e: self.main_canvas.configure(scrollregion=self.main_canvas.bbox("all"))
+        )
+
+        self.main_canvas.create_window((0, 0), window=self.scrollable_frame, anchor="nw")
+        self.main_canvas.configure(yscrollcommand=self.scrollbar.set)
+
+        # Pack canvas and scrollbar
+        self.main_canvas.pack(side="left", fill="both", expand=True)
+        self.scrollbar.pack(side="right", fill="y")
+
+        # Enable mouse wheel scrolling
+        def _on_mousewheel(event):
+            self.main_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+        self.root.bind("<MouseWheel>", _on_mousewheel)  # Windows
+        self.root.bind("<Button-4>", lambda e: self.main_canvas.yview_scroll(-1, "units"))  # Linux
+        self.root.bind("<Button-5>", lambda e: self.main_canvas.yview_scroll(1, "units"))  # Linux
+
+        # Create all widgets in the scrollable frame
+        self.create_compact_widgets()
+
+    def create_compact_widgets(self):
+        """Create widgets with a more compact layout"""
+
+        # Title - more compact
+        title_label = tk.Label(self.scrollable_frame,
+                               text="🎬 UDP Click Timer with Logging & Sync",
+                               font=("Arial", 12, "bold"), bg="#f0f0f0", fg="#333")
+        title_label.pack(pady=(5, 2))
+
+        # Current time display - smaller
+        self.current_time_label = tk.Label(self.scrollable_frame, text="",
+                                           font=("Arial", 9), bg="#f0f0f0", fg="#666")
+        self.current_time_label.pack(pady=1)
+
+        # Create compact sections
+        self.create_compact_sync_section()
+        self.create_compact_udp_section()
+        self.create_compact_position_section()
+        self.create_compact_auto_click_section()
+        self.create_compact_session_section()
+        self.create_compact_status_section()
+
+    def create_compact_sync_section(self):
+        """Compact clock sync section"""
+        sync_frame = tk.LabelFrame(self.scrollable_frame, text="🕐 Clock Sync",
+                                   font=("Arial", 9, "bold"), bg="#f0f0f0",
+                                   padx=5, pady=3)
+        sync_frame.pack(pady=3, padx=10, fill="x")
+
+        # Status - more compact
+        self.sync_status_label = tk.Label(sync_frame, text="🔄 Initializing...",
+                                          bg="#f0f0f0", fg="#FF9800",
+                                          font=("Arial", 8), wraplength=350)
+        self.sync_status_label.pack(pady=1)
+
+        # Compact button layout - 2 rows
+        sync_row1 = tk.Frame(sync_frame, bg="#f0f0f0")
+        sync_row1.pack(pady=2, fill="x")
+
+        tk.Button(sync_row1, text="⚡ Force", command=self.force_sync_update,
+                  bg="#2196F3", fg="white", font=("Arial", 8), width=8).pack(side=tk.LEFT, padx=1)
+
+        tk.Button(sync_row1, text="📊 Stats", command=self.show_sync_statistics,
+                  bg="#4CAF50", fg="white", font=("Arial", 8), width=8).pack(side=tk.LEFT, padx=1)
+
+        tk.Button(sync_row1, text="🔧 Diag", command=self.show_advanced_sync_diagnostics,
+                  bg="#FF9800", fg="white", font=("Arial", 8), width=8).pack(side=tk.LEFT, padx=1)
+
+        tk.Button(sync_row1, text="📺 Live", command=self.show_live_sync_monitor,
+                  bg="#9C27B0", fg="white", font=("Arial", 8), width=8).pack(side=tk.LEFT, padx=1)
+
+    def create_compact_udp_section(self):
+        """Compact UDP section"""
+        udp_frame = tk.LabelFrame(self.scrollable_frame, text="📡 UDP Trigger",
+                                  font=("Arial", 9, "bold"), bg="#f0f0f0",
+                                  padx=5, pady=3)
+        udp_frame.pack(pady=3, padx=10, fill="x")
+
+        # UDP controls in one row
+        udp_controls = tk.Frame(udp_frame, bg="#f0f0f0")
+        udp_controls.pack(pady=2, fill="x")
+
+        self.udp_button = tk.Button(udp_controls, text="▶ Start UDP",
+                                    command=self.toggle_udp_listening,
+                                    bg="#4CAF50", fg="white", font=("Arial", 9, "bold"),
+                                    width=12, cursor="hand2")
+        self.udp_button.pack(side=tk.LEFT, padx=2)
+
+        tk.Button(udp_controls, text="🧪 Test", command=self.test_udp_receiver,
+                  bg="#FF9800", fg="white", font=("Arial", 8), width=6).pack(side=tk.LEFT, padx=2)
+
+        # Compact status
+        self.udp_status_label = tk.Label(udp_frame, text="❌ Not listening",
+                                         bg="#f0f0f0", fg="#f44336", font=("Arial", 8))
+        self.udp_status_label.pack(pady=1)
+
+        self.events_label = tk.Label(udp_frame, text="Events: 0",
+                                     bg="#f0f0f0", fg="#666", font=("Arial", 8))
+        self.events_label.pack()
+
+    def create_compact_position_section(self):
+        """Compact position setup section"""
+        pos_frame = tk.LabelFrame(self.scrollable_frame, text="🎯 Click Positions",
+                                  font=("Arial", 9, "bold"), bg="#f0f0f0",
+                                  padx=5, pady=3)
+        pos_frame.pack(pady=3, padx=10, fill="x")
+
+        # START section - horizontal layout
+        start_section = tk.Frame(pos_frame, bg="#f0f0f0")
+        start_section.pack(pady=2, fill="x")
+
+        tk.Label(start_section, text="🎬 START:", bg="#f0f0f0",
+                 font=("Arial", 8, "bold"), fg="#4CAF50", width=8).pack(side=tk.LEFT)
+
+        tk.Button(start_section, text="📷 Screen",
+                  command=lambda: self.show_screen_overlay("START"),
+                  bg="#4CAF50", fg="white", font=("Arial", 8), width=8).pack(side=tk.LEFT, padx=1)
+
+        tk.Button(start_section, text="✏ Manual",
+                  command=lambda: self.manual_position_entry("START"),
+                  bg="#4CAF50", fg="white", font=("Arial", 7), width=6).pack(side=tk.LEFT, padx=1)
+
+        self.start_test_button = tk.Button(start_section, text="🧪 Test",
+                                           command=lambda: self.test_click("START"),
+                                           bg="#FF9800", fg="white", font=("Arial", 7), width=6,
+                                           state="disabled")
+        self.start_test_button.pack(side=tk.LEFT, padx=1)
+
+        # START position display - compact
+        self.start_position_label = tk.Label(pos_frame, text="❌ No START position",
+                                             bg="#f0f0f0", fg="#f44336", font=("Arial", 8))
+        self.start_position_label.pack(pady=(0, 2))
+
+        # STOP section - horizontal layout
+        stop_section = tk.Frame(pos_frame, bg="#f0f0f0")
+        stop_section.pack(pady=2, fill="x")
+
+        tk.Label(stop_section, text="🛑 STOP:", bg="#f0f0f0",
+                 font=("Arial", 8, "bold"), fg="#f44336", width=8).pack(side=tk.LEFT)
+
+        tk.Button(stop_section, text="📷 Screen",
+                  command=lambda: self.show_screen_overlay("STOP"),
+                  bg="#f44336", fg="white", font=("Arial", 8), width=8).pack(side=tk.LEFT, padx=1)
+
+        tk.Button(stop_section, text="✏ Manual",
+                  command=lambda: self.manual_position_entry("STOP"),
+                  bg="#f44336", fg="white", font=("Arial", 7), width=6).pack(side=tk.LEFT, padx=1)
+
+        self.stop_test_button = tk.Button(stop_section, text="🧪 Test",
+                                          command=lambda: self.test_click("STOP"),
+                                          bg="#FF9800", fg="white", font=("Arial", 7), width=6,
+                                          state="disabled")
+        self.stop_test_button.pack(side=tk.LEFT, padx=1)
+
+        # STOP position display - compact
+        self.stop_position_label = tk.Label(pos_frame, text="❌ No STOP position",
+                                            bg="#f0f0f0", fg="#f44336", font=("Arial", 8))
+        self.stop_position_label.pack(pady=(0, 2))
+
+    def create_compact_auto_click_section(self):
+        """Compact auto-click section"""
+        auto_frame = tk.LabelFrame(self.scrollable_frame, text="⚡ Auto-Click",
+                                   font=("Arial", 9, "bold"), bg="#f0f0f0",
+                                   padx=5, pady=3)
+        auto_frame.pack(pady=3, padx=10, fill="x")
+
+        # Mode selection - horizontal
+        mode_frame = tk.Frame(auto_frame, bg="#f0f0f0")
+        mode_frame.pack(pady=2, fill="x")
+
+        tk.Label(mode_frame, text="Mode:", bg="#f0f0f0", font=("Arial", 8, "bold")).pack(side=tk.LEFT)
+
+        self.auto_mode_var = tk.StringVar(value="BOTH")
+
+        tk.Radiobutton(mode_frame, text="START", variable=self.auto_mode_var, value="START",
+                       bg="#f0f0f0", font=("Arial", 8)).pack(side=tk.LEFT, padx=5)
+        tk.Radiobutton(mode_frame, text="STOP", variable=self.auto_mode_var, value="STOP",
+                       bg="#f0f0f0", font=("Arial", 8)).pack(side=tk.LEFT, padx=5)
+        tk.Radiobutton(mode_frame, text="BOTH", variable=self.auto_mode_var, value="BOTH",
+                       bg="#f0f0f0", font=("Arial", 8)).pack(side=tk.LEFT, padx=5)
+
+        # Enable button and status
+        self.auto_click_button = tk.Button(auto_frame, text="🚀 Enable Auto-Click",
+                                           command=self.toggle_auto_click,
+                                           bg="#4CAF50", fg="white", font=("Arial", 9, "bold"),
+                                           state="disabled")
+        self.auto_click_button.pack(pady=2, fill="x")
+
+        self.auto_status_label = tk.Label(auto_frame, text="Auto-click disabled",
+                                          bg="#f0f0f0", fg="#666", font=("Arial", 8))
+        self.auto_status_label.pack(pady=1)
+
+    def create_compact_session_section(self):
+        """Compact session logging section"""
+        log_frame = tk.LabelFrame(self.scrollable_frame, text="📊 Session Logging",
+                                  font=("Arial", 9, "bold"), bg="#f0f0f0",
+                                  padx=5, pady=3)
+        log_frame.pack(pady=3, padx=10, fill="both", expand=True)
+
+        # Current session status - compact
+        session_status = tk.Frame(log_frame, bg="#f0f0f0")
+        session_status.pack(pady=2, fill="x")
+
+        tk.Label(session_status, text="Current:", bg="#f0f0f0",
+                 font=("Arial", 8, "bold")).pack(side=tk.LEFT)
+
+        self.current_session_label = tk.Label(session_status, text="No session",
+                                              bg="#f0f0f0", fg="#666", font=("Arial", 8))
+        self.current_session_label.pack(side=tk.LEFT, padx=5)
+
+        # Export buttons - 2 rows for better fit
+        export_row1 = tk.Frame(log_frame, bg="#f0f0f0")
+        export_row1.pack(pady=2, fill="x")
+
+        tk.Button(export_row1, text="📄 CSV", command=self.export_session_logs_csv,
+                  bg="#2196F3", fg="white", font=("Arial", 8), width=8).pack(side=tk.LEFT, padx=1)
+
+        tk.Button(export_row1, text="📝 TXT", command=self.export_session_logs_txt,
+                  bg="#4CAF50", fg="white", font=("Arial", 8), width=8).pack(side=tk.LEFT, padx=1)
+
+        tk.Button(export_row1, text="🗑 Clear", command=self.clear_session_logs,
+                  bg="#f44336", fg="white", font=("Arial", 8), width=8).pack(side=tk.LEFT, padx=1)
+
+        tk.Button(export_row1, text="👁 View", command=self.show_session_details,
+                  bg="#FF9800", fg="white", font=("Arial", 8), width=8).pack(side=tk.LEFT, padx=1)
+
+        self.session_count_label = tk.Label(export_row1, text="Sessions: 0",
+                                            bg="#f0f0f0", fg="#666", font=("Arial", 8))
+        self.session_count_label.pack(side=tk.RIGHT)
+
+        # Recent sessions - more compact
+        tk.Label(log_frame, text="Recent Sessions:", bg="#f0f0f0",
+                 font=("Arial", 8, "bold")).pack(anchor="w", pady=(5, 1))
+
+        # Compact session list
+        list_frame = tk.Frame(log_frame, bg="#f0f0f0")
+        list_frame.pack(fill="both", expand=True, pady=2)
+
+        list_scroll = tk.Scrollbar(list_frame)
+        list_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self.session_listbox = tk.Listbox(list_frame, yscrollcommand=list_scroll.set,
+                                          font=("Courier", 8), height=4)  # Smaller height
+        self.session_listbox.pack(side=tk.LEFT, fill="both", expand=True)
+        list_scroll.config(command=self.session_listbox.yview)
+
+    def create_compact_status_section(self):
+        """Compact status and controls section"""
+
+        # Status display - compact
+        self.status_label = tk.Label(self.scrollable_frame,
+                                     text="Ready - Set positions and start UDP",
+                                     fg="#FF9800", font=("Arial", 8, "bold"),
+                                     bg="#f0f0f0", wraplength=400)
+        self.status_label.pack(pady=2, padx=10)
+
+        # Last event display - compact
+        self.last_event_label = tk.Label(self.scrollable_frame, text="",
+                                         font=("Arial", 10, "bold"),
+                                         bg="#f0f0f0", fg="#4CAF50")
+        self.last_event_label.pack(pady=1)
+
+        # Manual controls - compact
+        manual_frame = tk.Frame(self.scrollable_frame, bg="#f0f0f0")
+        manual_frame.pack(pady=5, padx=10)
+
+        self.manual_start_button = tk.Button(manual_frame, text="🎬 Manual START",
+                                             command=lambda: self.manual_click("START"),
+                                             bg="#4CAF50", fg="white", font=("Arial", 9, "bold"),
+                                             width=16, state="disabled", cursor="hand2")
+        self.manual_start_button.pack(side=tk.LEFT, padx=2)
+
+        self.manual_stop_button = tk.Button(manual_frame, text="🛑 Manual STOP",
+                                            command=lambda: self.manual_click("STOP"),
+                                            bg="#f44336", fg="white", font=("Arial", 9, "bold"),
+                                            width=16, state="disabled", cursor="hand2")
+        self.manual_stop_button.pack(side=tk.LEFT, padx=2)
+
+        # Add some bottom padding
+        tk.Label(self.scrollable_frame, text="", bg="#f0f0f0", height=2).pack()
+
+    def on_window_resize(self, event=None):
+        """Handle window resize events"""
+        # Update canvas scroll region
+        self.main_canvas.configure(scrollregion=self.main_canvas.bbox("all"))
+
+        # Update canvas width to match window
+        canvas_width = self.root.winfo_width() - self.scrollbar.winfo_width()
+        self.main_canvas.itemconfig(self.main_canvas.find_all()[0], width=canvas_width)
 
     def start_clock_sync(self):
         """Start clock synchronization with forwarder"""
@@ -363,9 +830,9 @@ class UDPTriggeredClickTimerWithLogging:
             # Start continuous sync
             self.sync_thread = threading.Thread(target=self.continuous_sync, daemon=True)
             self.sync_thread.start()
-            print(f"🕐 Clock sync initialized with forwarder at {self.forwarder_ip}")
+            print(f" Clock sync initialized with forwarder at {self.forwarder_ip}")
         else:
-            print("⚠️ Clock sync failed to start - continuing without sync")
+            print(" Clock sync failed to start - continuing without sync")
 
     def continuous_sync(self):
         """Continuously sync with forwarder"""
@@ -377,9 +844,9 @@ class UDPTriggeredClickTimerWithLogging:
         """Create log directory if it doesn't exist"""
         try:
             os.makedirs(self.log_directory, exist_ok=True)
-            print(f"📁 Session log directory: {self.log_directory}")
+            print(f" Session log directory: {self.log_directory}")
         except Exception as e:
-            print(f"❌ Error creating log directory: {e}")
+            print(f" Error creating log directory: {e}")
 
     def set_window_icon(self):
         """Set window icon for both local and PyInstaller environments"""
@@ -390,31 +857,31 @@ class UDPTriggeredClickTimerWithLogging:
                     icon_path = os.path.join(sys._MEIPASS, "mouse.ico")
                     if os.path.exists(icon_path):
                         self.root.iconbitmap(icon_path)
-                        print(f"🖱️ Icon loaded from PyInstaller bundle: {icon_path}")
+                        print(f" Icon loaded from PyInstaller bundle: {icon_path}")
                         return
                 except:
                     pass
 
                 try:
                     self.root.iconbitmap(default=sys.executable)
-                    print("🖱️ Icon loaded from executable")
+                    print(" Icon loaded from executable")
                     return
                 except:
                     pass
             else:
                 if os.path.exists("mouse.ico"):
                     self.root.iconbitmap("mouse.ico")
-                    print("🖱️ Icon: mouse.ico loaded from local file")
+                    print(" Icon: mouse.ico loaded from local file")
                     return
 
-            print("⚠️ Icon not found - using default")
+            print(" Icon not found - using default")
 
         except Exception as e:
-            print(f"⚠️ Icon loading error: {e}")
+            print(f" Icon loading error: {e}")
 
     def create_widgets(self):
         # Title with clock sync reference
-        title_label = tk.Label(self.root, text="🖱️ UDP Click Timer with Session Logging & Clock Sync",
+        title_label = tk.Label(self.root, text=" UDP Click Timer with Session Logging & Clock Sync",
                                font=("Arial", 14, "bold"), bg="#f0f0f0", fg="#333")
         title_label.pack(pady=8)
 
@@ -441,15 +908,17 @@ class UDPTriggeredClickTimerWithLogging:
         # Status and manual controls
         self.create_status_controls()
 
+        self.create_clock_sync_section()
+
     def create_clock_sync_section(self):
         """NEW: Clock synchronization status section"""
-        sync_frame = tk.LabelFrame(self.root, text="🕐 Clock Synchronization",
+        sync_frame = tk.LabelFrame(self.root, text=" Clock Synchronization",
                                    font=("Arial", 10, "bold"), bg="#f0f0f0",
                                    padx=8, pady=8)
         sync_frame.pack(pady=8, padx=15, fill="x")
 
         # Sync status display
-        self.sync_status_label = tk.Label(sync_frame, text="🔄 Initializing clock sync...",
+        self.sync_status_label = tk.Label(sync_frame, text=" Initializing clock sync...",
                                           bg="#f0f0f0", fg="#FF9800",
                                           font=("Arial", 9), wraplength=400)
         self.sync_status_label.pack(pady=3)
@@ -458,17 +927,17 @@ class UDPTriggeredClickTimerWithLogging:
         sync_controls = tk.Frame(sync_frame, bg="#f0f0f0")
         sync_controls.pack(pady=5, fill="x")
 
-        tk.Button(sync_controls, text="🔄 Force Sync",
+        tk.Button(sync_controls, text=" Force Sync",
                   command=self.force_sync_update,
                   bg="#2196F3", fg="white",
                   font=("Arial", 9), width=12).pack(side=tk.LEFT, padx=2)
 
-        tk.Button(sync_controls, text="📊 Sync Stats",
+        tk.Button(sync_controls, text=" Sync Stats",
                   command=self.show_sync_statistics,
                   bg="#4CAF50", fg="white",
                   font=("Arial", 9), width=12).pack(side=tk.LEFT, padx=2)
 
-        tk.Button(sync_controls, text="🕐 Live Monitor",
+        tk.Button(sync_controls, text=" Live Monitor",
                   command=self.show_live_sync_monitor,
                   bg="#FF9800", fg="white",
                   font=("Arial", 9), width=12).pack(side=tk.LEFT, padx=2)
@@ -485,20 +954,20 @@ class UDPTriggeredClickTimerWithLogging:
         udp_controls.pack(pady=5, fill="x")
 
         self.udp_button = tk.Button(udp_controls,
-                                    text="🔴 Start UDP Listening",
+                                    text=" Start UDP Listening",
                                     command=self.toggle_udp_listening,
                                     bg="#4CAF50", fg="white",
                                     font=("Arial", 10, "bold"),
                                     height=1, cursor="hand2", width=20)
         self.udp_button.pack(side=tk.LEFT, padx=5)
 
-        tk.Button(udp_controls, text="🧪 Test",
+        tk.Button(udp_controls, text=" Test",
                   command=self.test_udp_receiver,
                   bg="#FF9800", fg="white",
                   font=("Arial", 9), width=8).pack(side=tk.RIGHT, padx=5)
 
         # UDP status display
-        self.udp_status_label = tk.Label(udp_frame, text="❌ Not listening for UDP triggers",
+        self.udp_status_label = tk.Label(udp_frame, text=" Not listening for UDP triggers",
                                          bg="#f0f0f0", fg="#f44336",
                                          font=("Arial", 9), wraplength=400)
         self.udp_status_label.pack(pady=3)
@@ -517,7 +986,7 @@ class UDPTriggeredClickTimerWithLogging:
         pos_frame.pack(pady=8, padx=15, fill="x")
 
         # START position setup
-        start_frame = tk.LabelFrame(pos_frame, text="🟢 START Button Position",
+        start_frame = tk.LabelFrame(pos_frame, text=" START Button Position",
                                     font=("Arial", 9, "bold"), bg="#f0f0f0", fg="#4CAF50",
                                     padx=5, pady=5)
         start_frame.pack(pady=5, fill="x")
@@ -526,7 +995,7 @@ class UDPTriggeredClickTimerWithLogging:
         start_buttons = tk.Frame(start_frame, bg="#f0f0f0")
         start_buttons.pack(pady=3, fill="x")
 
-        tk.Button(start_buttons, text="📸 Screen Overlay",
+        tk.Button(start_buttons, text=" Screen Overlay",
                   command=lambda: self.show_screen_overlay("START"),
                   bg="#4CAF50", fg="white", font=("Arial", 9), width=15).pack(side=tk.LEFT, padx=2)
 
@@ -534,20 +1003,20 @@ class UDPTriggeredClickTimerWithLogging:
                   command=lambda: self.manual_position_entry("START"),
                   bg="#4CAF50", fg="white", font=("Arial", 8), width=8).pack(side=tk.LEFT, padx=2)
 
-        self.start_test_button = tk.Button(start_buttons, text="🎯 Test",
+        self.start_test_button = tk.Button(start_buttons, text=" Test",
                                            command=lambda: self.test_click("START"),
                                            bg="#FF9800", fg="white", font=("Arial", 8), width=8,
                                            state="disabled")
         self.start_test_button.pack(side=tk.RIGHT, padx=2)
 
         # START position display
-        self.start_position_label = tk.Label(start_frame, text="❌ No START position set",
+        self.start_position_label = tk.Label(start_frame, text=" No START position set",
                                              bg="#f0f0f0", fg="#f44336",
                                              font=("Arial", 9), wraplength=400)
         self.start_position_label.pack(pady=2)
 
         # STOP position setup
-        stop_frame = tk.LabelFrame(pos_frame, text="🔴 STOP Button Position",
+        stop_frame = tk.LabelFrame(pos_frame, text=" STOP Button Position",
                                    font=("Arial", 9, "bold"), bg="#f0f0f0", fg="#f44336",
                                    padx=5, pady=5)
         stop_frame.pack(pady=5, fill="x")
@@ -556,7 +1025,7 @@ class UDPTriggeredClickTimerWithLogging:
         stop_buttons = tk.Frame(stop_frame, bg="#f0f0f0")
         stop_buttons.pack(pady=3, fill="x")
 
-        tk.Button(stop_buttons, text="📸 Screen Overlay",
+        tk.Button(stop_buttons, text=" Screen Overlay",
                   command=lambda: self.show_screen_overlay("STOP"),
                   bg="#f44336", fg="white", font=("Arial", 9), width=15).pack(side=tk.LEFT, padx=2)
 
@@ -564,14 +1033,14 @@ class UDPTriggeredClickTimerWithLogging:
                   command=lambda: self.manual_position_entry("STOP"),
                   bg="#f44336", fg="white", font=("Arial", 8), width=8).pack(side=tk.LEFT, padx=2)
 
-        self.stop_test_button = tk.Button(stop_buttons, text="🎯 Test",
+        self.stop_test_button = tk.Button(stop_buttons, text=" Test",
                                           command=lambda: self.test_click("STOP"),
                                           bg="#FF9800", fg="white", font=("Arial", 8), width=8,
                                           state="disabled")
         self.stop_test_button.pack(side=tk.RIGHT, padx=2)
 
         # STOP position display
-        self.stop_position_label = tk.Label(stop_frame, text="❌ No STOP position set",
+        self.stop_position_label = tk.Label(stop_frame, text=" No STOP position set",
                                             bg="#f0f0f0", fg="#f44336",
                                             font=("Arial", 9), wraplength=400)
         self.stop_position_label.pack(pady=2)
@@ -592,21 +1061,21 @@ class UDPTriggeredClickTimerWithLogging:
 
         self.auto_mode_var = tk.StringVar(value="BOTH")
 
-        tk.Radiobutton(options_frame, text="🟢 START events only",
+        tk.Radiobutton(options_frame, text=" START events only",
                        variable=self.auto_mode_var, value="START",
                        bg="#f0f0f0", font=("Arial", 9)).pack(anchor="w", padx=20)
 
-        tk.Radiobutton(options_frame, text="🔴 STOP events only",
+        tk.Radiobutton(options_frame, text=" STOP events only",
                        variable=self.auto_mode_var, value="STOP",
                        bg="#f0f0f0", font=("Arial", 9)).pack(anchor="w", padx=20)
 
-        tk.Radiobutton(options_frame, text="🟢🔴 Both START and STOP",
+        tk.Radiobutton(options_frame, text=" Both START and STOP",
                        variable=self.auto_mode_var, value="BOTH",
                        bg="#f0f0f0", font=("Arial", 9)).pack(anchor="w", padx=20)
 
         # Enable/disable auto-click
         self.auto_click_button = tk.Button(auto_frame,
-                                           text="🔴 Enable Auto-Click",
+                                           text=" Enable Auto-Click",
                                            command=self.toggle_auto_click,
                                            bg="#4CAF50", fg="white",
                                            font=("Arial", 10, "bold"),
@@ -623,7 +1092,7 @@ class UDPTriggeredClickTimerWithLogging:
     def create_session_logging_section(self):
         """Session logging functionality"""
         # Session logging frame
-        log_frame = tk.LabelFrame(self.root, text="📊 Session Logging",
+        log_frame = tk.LabelFrame(self.root, text=" Session Logging",
                                   font=("Arial", 10, "bold"), bg="#f0f0f0",
                                   padx=8, pady=8)
         log_frame.pack(pady=8, padx=15, fill="both", expand=True)
@@ -643,19 +1112,19 @@ class UDPTriggeredClickTimerWithLogging:
         controls_frame = tk.Frame(log_frame, bg="#f0f0f0")
         controls_frame.pack(pady=5, fill="x")
 
-        tk.Button(controls_frame, text="📁 Export CSV",
+        tk.Button(controls_frame, text=" Export CSV",
                   command=self.export_session_logs_csv,
                   bg="#2196F3", fg="white", font=("Arial", 9), width=10).pack(side=tk.LEFT, padx=2)
 
-        tk.Button(controls_frame, text="📄 Export TXT",
+        tk.Button(controls_frame, text=" Export TXT",
                   command=self.export_session_logs_txt,
                   bg="#4CAF50", fg="white", font=("Arial", 9), width=10).pack(side=tk.LEFT, padx=2)
 
-        tk.Button(controls_frame, text="🗑️ Clear Logs",
+        tk.Button(controls_frame, text="️ Clear Logs",
                   command=self.clear_session_logs,
                   bg="#f44336", fg="white", font=("Arial", 9), width=10).pack(side=tk.LEFT, padx=2)
 
-        tk.Button(controls_frame, text="📋 View Details",
+        tk.Button(controls_frame, text=" View Details",
                   command=self.show_session_details,
                   bg="#FF9800", fg="white", font=("Arial", 9), width=10).pack(side=tk.LEFT, padx=2)
 
@@ -699,7 +1168,7 @@ class UDPTriggeredClickTimerWithLogging:
         manual_frame = tk.Frame(self.root, bg="#f0f0f0")
         manual_frame.pack(pady=5)
 
-        self.manual_start_button = tk.Button(manual_frame, text="🟢 Manual START Click",
+        self.manual_start_button = tk.Button(manual_frame, text=" Manual START Click",
                                              command=lambda: self.manual_click("START"),
                                              bg="#4CAF50", fg="white",
                                              font=("Arial", 9, "bold"),
@@ -707,7 +1176,7 @@ class UDPTriggeredClickTimerWithLogging:
                                              state="disabled", cursor="hand2")
         self.manual_start_button.pack(side=tk.LEFT, padx=5)
 
-        self.manual_stop_button = tk.Button(manual_frame, text="🔴 Manual STOP Click",
+        self.manual_stop_button = tk.Button(manual_frame, text=" Manual STOP Click",
                                             command=lambda: self.manual_click("STOP"),
                                             bg="#f44336", fg="white",
                                             font=("Arial", 9, "bold"),
@@ -720,13 +1189,13 @@ class UDPTriggeredClickTimerWithLogging:
     def force_sync_update(self):
         """Force an immediate sync update"""
         if self.sync_manager.sync_with_remote(self.forwarder_ip):
-            self.status_label.config(text="🔄 Sync update requested...", fg="#4CAF50")
-            print("🔄 Manual sync update requested")
+            self.status_label.config(text=" Sync update requested...", fg="#4CAF50")
+            print(" Manual sync update requested")
         else:
-            self.status_label.config(text="❌ Sync update failed", fg="#f44336")
+            self.status_label.config(text=" Sync update failed", fg="#f44336")
 
     def show_sync_statistics(self):
-        """Show detailed sync statistics"""
+        """Show detailed sync statistics - FIXED VERSION"""
         sync_info = self.sync_manager.get_sync_info()
 
         stats_window = tk.Toplevel(self.root)
@@ -745,41 +1214,57 @@ class UDPTriggeredClickTimerWithLogging:
         stats_text = tk.Text(stats_frame, font=("Courier", 10), wrap=tk.WORD, height=15)
         stats_text.pack(fill="both", expand=True)
 
-        # Format stats
-        stats_content = f"""CLOCK SYNCHRONIZATION STATISTICS
-{'=' * 50}
+        # Build stats content with proper None handling
+        stats_content = "CLOCK SYNCHRONIZATION STATISTICS\n"
+        stats_content += "=" * 50 + "\n\n"
+        stats_content += f"Current Status: {self.sync_manager.format_sync_status()}\n\n"
+        stats_content += "Detailed Information:\n"
+        stats_content += f"  Time Offset: {sync_info['time_offset_ms']:+.2f} ms\n"
 
-Current Status: {self.sync_manager.format_sync_status()}
+        # Handle sync accuracy with None check
+        if sync_info['sync_accuracy_ms'] is not None:
+            stats_content += f"  Sync Accuracy: ±{sync_info['sync_accuracy_ms']:.2f} ms\n"
+        else:
+            stats_content += "  Sync Accuracy: Not available\n"
 
-Detailed Information:
-  Time Offset: {sync_info['time_offset_ms']:+.2f} ms
-  Sync Accuracy: ±{sync_info['sync_accuracy_ms']:.2f} ms (if available)
-  Last Sync: {sync_info['last_sync'] or 'Never'}
-  Measurements: {sync_info['measurements_count']}
-  Avg Round Trip: {sync_info['round_trip_avg_ms']:.2f} ms (if available)
+        stats_content += f"  Last Sync: {sync_info['last_sync'] or 'Never'}\n"
+        stats_content += f"  Measurements: {sync_info['measurements_count']}\n"
 
-Forwarder IP: {self.forwarder_ip}
-Sync Port: {self.sync_manager.sync_port}
+        # Handle round trip time with None check
+        if sync_info['round_trip_avg_ms'] is not None:
+            stats_content += f"  Avg Round Trip: {sync_info['round_trip_avg_ms']:.2f} ms\n"
+        else:
+            stats_content += "  Avg Round Trip: Not available\n"
 
-Recent Time Differences (ms):
-{[f"{diff * 1000:+.2f}" for diff in self.sync_manager.time_differences[-10:]]}
+        stats_content += f"\nForwarder IP: {self.forwarder_ip}\n"
+        stats_content += f"Sync Port: {self.sync_manager.sync_port}\n\n"
 
-Recent Round Trip Times (ms):
-{[f"{rtt * 1000:.2f}" for rtt in self.sync_manager.round_trip_times[-10:]]}
+        # Recent measurements with safe handling
+        stats_content += "Recent Time Differences (ms):\n"
+        if self.sync_manager.time_differences:
+            recent_diffs = [f"{diff * 1000:+.2f}" for diff in self.sync_manager.time_differences[-10:]]
+            stats_content += f"  {recent_diffs}\n"
+        else:
+            stats_content += "  No measurements yet\n"
 
-Network Quality Assessment:
-"""
+        stats_content += "\nRecent Round Trip Times (ms):\n"
+        if self.sync_manager.round_trip_times:
+            recent_rtts = [f"{rtt * 1000:.2f}" for rtt in self.sync_manager.round_trip_times[-10:]]
+            stats_content += f"  {recent_rtts}\n"
+        else:
+            stats_content += "  No measurements yet\n"
 
+        stats_content += "\nNetwork Quality Assessment:\n"
         if sync_info['time_offset_ms'] is not None:
             offset_abs = abs(sync_info['time_offset_ms'])
             if offset_abs < 10:
-                stats_content += "  🟢 Excellent (<10ms offset)\n"
+                stats_content += "   ✅ Excellent (<10ms offset)\n"
             elif offset_abs < 50:
-                stats_content += "  🟡 Good (<50ms offset)\n"
+                stats_content += "   ⚠ Good (<50ms offset)\n"
             else:
-                stats_content += "  🔴 Poor (>50ms offset)\n"
+                stats_content += "   ❌ Poor (>50ms offset)\n"
         else:
-            stats_content += "  ❌ No sync data available\n"
+            stats_content += "   ⚠ No sync data available\n"
 
         stats_text.insert(tk.END, stats_content)
         stats_text.config(state=tk.DISABLED)
@@ -792,7 +1277,7 @@ Network Quality Assessment:
         monitor_window.configure(bg="#000")
 
         # Title
-        title_label = tk.Label(monitor_window, text="🕐 LIVE CLOCK SYNC MONITOR",
+        title_label = tk.Label(monitor_window, text=" LIVE CLOCK SYNC MONITOR",
                                font=("Courier", 16, "bold"), bg="#000", fg="#00FF00")
         title_label.pack(pady=10)
 
@@ -818,13 +1303,13 @@ Network Quality Assessment:
         control_frame = tk.Frame(monitor_window, bg="#000")
         control_frame.pack(pady=10)
 
-        tk.Button(control_frame, text="🔄 Force Sync", command=self.force_sync_update,
+        tk.Button(control_frame, text=" Force Sync", command=self.force_sync_update,
                   bg="#4CAF50", fg="white", font=("Arial", 10)).pack(side=tk.LEFT, padx=10)
 
         def close_monitor():
             monitor_window.destroy()
 
-        tk.Button(control_frame, text="❌ Close", command=close_monitor,
+        tk.Button(control_frame, text=" Close", command=close_monitor,
                   bg="#f44336", fg="white", font=("Arial", 10)).pack(side=tk.LEFT, padx=10)
 
         # Start live updates
@@ -832,8 +1317,8 @@ Network Quality Assessment:
             try:
                 if monitor_window.winfo_exists():
                     # Update times
-                    local_time = datetime.datetime.now()
-                    remote_time = datetime.datetime.fromtimestamp(time.time() + self.sync_manager.time_offset)
+                    local_time = datetime.now()
+                    remote_time = datetime.fromtimestamp(time.time() + self.sync_manager.time_offset)
 
                     self.local_time_label.config(text=f"Local Time:  {local_time.strftime('%H:%M:%S.%f')[:-3]}")
                     self.remote_time_label.config(
@@ -855,11 +1340,11 @@ Network Quality Assessment:
     def start_new_session(self, trigger_type="UDP"):
         """Start a new session when START click happens - Enhanced with sync"""
         if self.current_session:
-            print("⚠️ Warning: Starting new session while previous was active")
+            print(" Warning: Starting new session while previous was active")
             self.end_current_session(trigger_type="FORCE_END")
 
-        # Capture timestamp as close to click time as possible
-        precise_timestamp = datetime.datetime.now()
+        # Capture timestamp as close to click time as possible - FIXED
+        precise_timestamp = datetime.now()
         local_time = time.time()
 
         self.current_session = {
@@ -882,16 +1367,17 @@ Network Quality Assessment:
             fg="#4CAF50")
 
         print(
-            f"📊 Session #{self.current_session['session_id']} STARTED at {start_time_str} (trigger: {trigger_type}) (sync offset: {self.current_session['sync_offset_at_start_ms']:+.1f}ms)")
+            f" Session #{self.current_session['session_id']} STARTED at {start_time_str} (trigger: {trigger_type}) (sync offset: {self.current_session['sync_offset_at_start_ms']:+.1f}ms)")
 
+    # 3. Fix end_current_session method:
     def end_current_session(self, trigger_type="UDP"):
         """End current session when STOP click happens - Enhanced with sync"""
         if not self.current_session:
-            print("⚠️ Warning: No active session to end")
+            print(" Warning: No active session to end")
             return
 
-        # Capture timestamp as close to click time as possible
-        precise_timestamp = datetime.datetime.now()
+        # Capture timestamp as close to click time as possible - FIXED
+        precise_timestamp = datetime.now()
         local_time = time.time()
 
         # Complete session data
@@ -931,7 +1417,7 @@ Network Quality Assessment:
         self.current_session_label.config(text="No active session", fg="#666")
 
         print(
-            f"📊 Session #{self.current_session['session_id']} ENDED at {end_time_str} - Duration: {self.current_session['duration_formatted']} (sync: {self.current_session['sync_duration_formatted']})")
+            f" Session #{self.current_session['session_id']} ENDED at {end_time_str} - Duration: {self.current_session['duration_formatted']} (sync: {self.current_session['sync_duration_formatted']})")
 
         # Auto-save session log
         self.auto_save_session_log()
@@ -975,7 +1461,7 @@ Network Quality Assessment:
     def auto_save_session_log(self):
         """Automatically save session log with sync data"""
         try:
-            timestamp = datetime.datetime.now().strftime('%Y%m%d')
+            timestamp = datetime.now().strftime('%Y%m%d')
 
             # Save CSV file
             csv_filename = f"spinview_click_sessions_{timestamp}.csv"
@@ -991,11 +1477,11 @@ Network Quality Assessment:
             # Auto-save TXT
             self._auto_save_txt(txt_filepath)
 
-            print(f"💾 Session auto-saved with sync data to CSV: {csv_filepath}")
-            print(f"💾 Session auto-saved with sync data to TXT: {txt_filepath}")
+            print(f" Session auto-saved with sync data to CSV: {csv_filepath}")
+            print(f" Session auto-saved with sync data to TXT: {txt_filepath}")
 
         except Exception as e:
-            print(f"❌ Auto-save failed: {e}")
+            print(f" Auto-save failed: {e}")
 
     def _auto_save_csv(self, filepath):
         """Auto-save CSV with sync data"""
@@ -1021,13 +1507,13 @@ Network Quality Assessment:
                 stop_pos = latest_session['click_positions']['stop_position'] or (0, 0)
 
                 # Enhanced timestamps with sync
-                start_local = datetime.datetime.fromtimestamp(latest_session['start_local_timestamp']).strftime(
+                start_local = datetime.fromtimestamp(latest_session['start_local_timestamp']).strftime(
                     '%Y-%m-%d %H:%M:%S.%f')[:-3]
-                start_sync = datetime.datetime.fromtimestamp(latest_session['start_sync_timestamp']).strftime(
+                start_sync = datetime.fromtimestamp(latest_session['start_sync_timestamp']).strftime(
                     '%Y-%m-%d %H:%M:%S.%f')[:-3]
-                end_local = datetime.datetime.fromtimestamp(latest_session['end_local_timestamp']).strftime(
+                end_local = datetime.fromtimestamp(latest_session['end_local_timestamp']).strftime(
                     '%Y-%m-%d %H:%M:%S.%f')[:-3]
-                end_sync = datetime.datetime.fromtimestamp(latest_session['end_sync_timestamp']).strftime(
+                end_sync = datetime.fromtimestamp(latest_session['end_sync_timestamp']).strftime(
                     '%Y-%m-%d %H:%M:%S.%f')[:-3]
 
                 writer.writerow({
@@ -1060,7 +1546,7 @@ Network Quality Assessment:
             if not file_exists:
                 txtfile.write("SPINVIEW CLICK TIMER DAILY SESSION LOG WITH CLOCK SYNC\n")
                 txtfile.write("=" * 60 + "\n")
-                txtfile.write(f"Log Date: {datetime.datetime.now().strftime('%Y-%m-%d')}\n")
+                txtfile.write(f"Log Date: {datetime.now().strftime('%Y-%m-%d')}\n")  # FIXED
                 txtfile.write(f"Log Directory: {self.log_directory}\n")
                 txtfile.write(f"Forwarder IP: {self.forwarder_ip}\n\n")
 
@@ -1070,31 +1556,31 @@ Network Quality Assessment:
                 stop_pos = latest_session['click_positions']['stop_position'] or (0, 0)
 
                 # Enhanced timestamps with sync
-                start_local = datetime.datetime.fromtimestamp(latest_session['start_local_timestamp']).strftime(
+                start_local = datetime.fromtimestamp(latest_session['start_local_timestamp']).strftime(
                     '%Y-%m-%d %H:%M:%S.%f')[:-3]
-                start_sync = datetime.datetime.fromtimestamp(latest_session['start_sync_timestamp']).strftime(
+                start_sync = datetime.fromtimestamp(latest_session['start_sync_timestamp']).strftime(
                     '%Y-%m-%d %H:%M:%S.%f')[:-3]
-                end_local = datetime.datetime.fromtimestamp(latest_session['end_local_timestamp']).strftime(
+                end_local = datetime.fromtimestamp(latest_session['end_local_timestamp']).strftime(
                     '%Y-%m-%d %H:%M:%S.%f')[:-3]
-                end_sync = datetime.datetime.fromtimestamp(latest_session['end_sync_timestamp']).strftime(
+                end_sync = datetime.fromtimestamp(latest_session['end_sync_timestamp']).strftime(
                     '%Y-%m-%d %H:%M:%S.%f')[:-3]
 
                 txtfile.write(
-                    f"Session #{latest_session['session_id']} - {datetime.datetime.now().strftime('%H:%M:%S.%f')[:-3]}:\n")
+                    f"Session #{latest_session['session_id']} - {datetime.now().strftime('%H:%M:%S.%f')[:-3]}:\n")  # FIXED
                 txtfile.write(
-                    f"  🟢 START (Local): {start_local} ({latest_session['start_trigger_type']}) at {start_pos}\n")
+                    f"   START (Local): {start_local} ({latest_session['start_trigger_type']}) at {start_pos}\n")
                 txtfile.write(
-                    f"  🟢 START (Sync):  {start_sync} (offset: {latest_session.get('sync_offset_at_start_ms', 0):+.1f}ms)\n")
+                    f"   START (Sync):  {start_sync} (offset: {latest_session.get('sync_offset_at_start_ms', 0):+.1f}ms)\n")
                 txtfile.write(
-                    f"  🔴 END (Local):   {end_local} ({latest_session.get('end_trigger_type', 'N/A')}) at {stop_pos}\n")
+                    f"   END (Local):   {end_local} ({latest_session.get('end_trigger_type', 'N/A')}) at {stop_pos}\n")
                 txtfile.write(
-                    f"  🔴 END (Sync):    {end_sync} (offset: {latest_session.get('sync_offset_at_end_ms', 0):+.1f}ms)\n")
+                    f"   END (Sync):    {end_sync} (offset: {latest_session.get('sync_offset_at_end_ms', 0):+.1f}ms)\n")
                 txtfile.write(
-                    f"  ⏱️  Duration (Local): {latest_session.get('duration_formatted', 'N/A')} ({latest_session.get('duration_seconds', 0):.3f}s)\n")
+                    f"    Duration (Local): {latest_session.get('duration_formatted', 'N/A')} ({latest_session.get('duration_seconds', 0):.3f}s)\n")
                 txtfile.write(
-                    f"  ⏱️  Duration (Sync):  {latest_session.get('sync_duration_formatted', 'N/A')} ({latest_session.get('sync_duration_seconds', 0):.3f}s)\n")
-                txtfile.write(f"  📡 UDP Events: {latest_session['total_udp_events']}\n")
-                txtfile.write(f"  🕐 Sync Accuracy: ±{latest_session.get('sync_accuracy_at_start_ms', 0):.1f}ms\n")
+                    f"    Duration (Sync):  {latest_session.get('sync_duration_formatted', 'N/A')} ({latest_session.get('sync_duration_seconds', 0):.3f}s)\n")
+                txtfile.write(f"   UDP Events: {latest_session['total_udp_events']}\n")
+                txtfile.write(f"   Sync Accuracy: ±{latest_session.get('sync_accuracy_at_start_ms', 0):.1f}ms\n")
                 txtfile.write("-" * 60 + "\n")
 
     # ==================== ENHANCED UDP PROCESSING WITH SYNC ====================
@@ -1116,7 +1602,7 @@ Network Quality Assessment:
                 received_sync_time = receive_timestamp + self.sync_manager.time_offset
                 transmission_time_ms = (received_sync_time - sent_sync_time) * 1000
 
-                timestamp_str = datetime.datetime.fromtimestamp(receive_timestamp).strftime('%H:%M:%S.%f')[:-3]
+                timestamp_str = datetime.fromtimestamp(receive_timestamp).strftime('%H:%M:%S.%f')[:-3]
 
             except (json.JSONDecodeError, KeyError):
                 # Fallback to original format
@@ -1124,30 +1610,30 @@ Network Quality Assessment:
                     event_type, timestamp_str = message.split(':', 1)
                 else:
                     event_type = message
-                    timestamp_str = datetime.datetime.fromtimestamp(receive_timestamp).strftime('%H:%M:%S.%f')[:-3]
+                    timestamp_str = datetime.fromtimestamp(receive_timestamp).strftime('%H:%M:%S.%f')[:-3]
 
                 transmission_time_ms = None
                 remote_offset_ms = None
 
             self.events_received += 1
-            self.last_trigger_time = datetime.datetime.fromtimestamp(receive_timestamp)
+            self.last_trigger_time = datetime.fromtimestamp(receive_timestamp)
 
             # Update UI
             self.events_label.config(text=f"Events received: {self.events_received}")
 
-            emoji = "🟢" if event_type == "START" else "🔴"
+            emoji = "🎬" if event_type == "START" else "🛑"
 
             # Enhanced display with sync info
             if transmission_time_ms is not None:
                 self.last_event_label.config(
                     text=f"{emoji} {event_type} at {timestamp_str} (tx: {transmission_time_ms:+.1f}ms)")
-                print(f"📡 Enhanced UDP received: {event_type} from {addr[0]} at {timestamp_str}")
+                print(f" Enhanced UDP received: {event_type} from {addr[0]} at {timestamp_str}")
                 print(f"   Transmission time: {transmission_time_ms:+.1f}ms")
                 print(f"   Remote clock offset: {remote_offset_ms:+.1f}ms")
                 print(f"   Local clock offset: {self.sync_manager.time_offset * 1000:+.1f}ms")
             else:
                 self.last_event_label.config(text=f"{emoji} {event_type} at {timestamp_str}")
-                print(f"📡 UDP received: {event_type} from {addr[0]} at {timestamp_str}")
+                print(f" UDP received: {event_type} from {addr[0]} at {timestamp_str}")
 
             # Auto-click if enabled and event matches selected mode
             if self.auto_click_enabled:
@@ -1156,8 +1642,9 @@ Network Quality Assessment:
                     self.perform_auto_click(event_type)
 
         except Exception as e:
-            print(f"❌ Error processing UDP trigger: {e}")
+            print(f" Error processing UDP trigger: {e}")
 
+    # 5. Fix perform_auto_click method:
     def perform_auto_click(self, event_type):
         """Perform automatic click based on UDP trigger WITH ENHANCED SYNC LOGGING"""
         position = None
@@ -1168,32 +1655,32 @@ Network Quality Assessment:
             position = self.stop_click_position
 
         if not position:
-            print(f"❌ Auto-click failed: No {event_type} position set")
+            print(f" Auto-click failed: No {event_type} position set")
             return
 
         try:
-            # CAPTURE TIMESTAMP BEFORE CLICK FOR MAXIMUM ACCURACY
-            pre_click_timestamp = datetime.datetime.now()
+            # CAPTURE TIMESTAMP BEFORE CLICK FOR MAXIMUM ACCURACY - FIXED
+            pre_click_timestamp = datetime.now()
             pre_click_time = time.time()
 
             # Perform the click
             pyautogui.click(position[0], position[1])
 
-            # CAPTURE TIMESTAMP AFTER CLICK
-            post_click_timestamp = datetime.datetime.now()
+            # CAPTURE TIMESTAMP AFTER CLICK - FIXED
+            post_click_timestamp = datetime.now()
             post_click_time = time.time()
 
             # Calculate click execution time
             click_duration = (post_click_timestamp - pre_click_timestamp).total_seconds() * 1000
 
             click_time = pre_click_timestamp.strftime('%H:%M:%S.%f')[:-3]
-            emoji = "🟢" if event_type == "START" else "🔴"
+            emoji = "🎬" if event_type == "START" else "🛑"
 
             # Enhanced logging with sync data
             sync_offset_ms = self.sync_manager.time_offset * 1000
             sync_accuracy_ms = self.sync_manager.sync_accuracy * 1000 if self.sync_manager.sync_accuracy else 0
 
-            print(f"🖱️ Enhanced auto-click performed: {emoji} {event_type} at {click_time}")
+            print(f" Enhanced auto-click performed: {emoji} {event_type} at {click_time}")
             print(f"   Click execution: {click_duration:.1f}ms")
             print(f"   Clock sync offset: {sync_offset_ms:+.1f}ms (±{sync_accuracy_ms:.1f}ms)")
 
@@ -1207,7 +1694,7 @@ Network Quality Assessment:
                 self.end_current_session(trigger_type="UDP_AUTO")
 
         except Exception as e:
-            print(f"❌ Auto-click failed: {e}")
+            print(f" Auto-click failed: {e}")
 
     # ==================== ENHANCED MANUAL METHODS ====================
 
@@ -1220,28 +1707,28 @@ Network Quality Assessment:
             return
 
         try:
-            # CAPTURE TIMESTAMP BEFORE CLICK FOR MAXIMUM ACCURACY
-            pre_click_timestamp = datetime.datetime.now()
+            # CAPTURE TIMESTAMP BEFORE CLICK FOR MAXIMUM ACCURACY - FIXED
+            pre_click_timestamp = datetime.now()
             pre_click_time = time.time()
 
             # Perform the click
             pyautogui.click(position[0], position[1])
 
-            # CAPTURE TIMESTAMP AFTER CLICK
-            post_click_timestamp = datetime.datetime.now()
+            # CAPTURE TIMESTAMP AFTER CLICK - FIXED
+            post_click_timestamp = datetime.now()
 
             # Calculate click execution time
             click_duration = (post_click_timestamp - pre_click_timestamp).total_seconds() * 1000
 
             click_time = pre_click_timestamp.strftime('%H:%M:%S.%f')[:-3]
-            emoji = "🟢" if button_type == "START" else "🔴"
+            emoji = "🎬" if button_type == "START" else "🛑"
 
             # Enhanced status with sync data
             sync_offset_ms = self.sync_manager.time_offset * 1000
             self.status_label.config(text=f"Manual {button_type} click at {click_time} (sync: {sync_offset_ms:+.1f}ms)",
                                      fg="#4CAF50")
 
-            print(f"🖱️ Enhanced manual {button_type} click at {position} at {click_time}")
+            print(f" Enhanced manual {button_type} click at {position} at {click_time}")
             print(f"   Click execution: {click_duration:.1f}ms")
             print(f"   Clock sync offset: {sync_offset_ms:+.1f}ms")
 
@@ -1279,11 +1766,11 @@ Network Quality Assessment:
             self.udp_thread.start()
 
             # Update UI
-            self.udp_button.config(text="🟢 Stop UDP Listening", bg="#f44336")
-            self.udp_status_label.config(text=f"✅ Listening on port {self.udp_port}", fg="#4CAF50")
+            self.udp_button.config(text=" Stop UDP Listening", bg="#f44336")
+            self.udp_status_label.config(text=f" Listening on port {self.udp_port}", fg="#4CAF50")
             self.status_label.config(text="UDP listening - waiting for Instron events", fg="#4CAF50")
 
-            print(f"🔊 UDP listening started on port {self.udp_port}")
+            print(f" UDP listening started on port {self.udp_port}")
 
         except Exception as e:
             messagebox.showerror("UDP Error", f"Failed to start UDP listening: {str(e)}")
@@ -1297,11 +1784,11 @@ Network Quality Assessment:
             self.udp_socket = None
 
         # Update UI
-        self.udp_button.config(text="🔴 Start UDP Listening", bg="#4CAF50")
-        self.udp_status_label.config(text="❌ Not listening for UDP triggers", fg="#f44336")
+        self.udp_button.config(text=" Start UDP Listening", bg="#4CAF50")
+        self.udp_status_label.config(text=" Not listening for UDP triggers", fg="#f44336")
         self.status_label.config(text="Ready - Start UDP listening for Instron events", fg="#FF9800")
 
-        print("🔇 UDP listening stopped")
+        print(" UDP listening stopped")
 
     def udp_listener(self):
         """UDP listener thread"""
@@ -1319,14 +1806,14 @@ Network Quality Assessment:
                 continue
             except Exception as e:
                 if self.udp_listening:  # Only log if we're supposed to be listening
-                    print(f"⚠️ UDP error: {e}")
+                    print(f" UDP error: {e}")
                 break
 
     def toggle_auto_click(self):
         """Enable/disable auto-click"""
         if self.auto_click_enabled:
             self.auto_click_enabled = False
-            self.auto_click_button.config(text="🔴 Enable Auto-Click", bg="#4CAF50")
+            self.auto_click_button.config(text=" Enable Auto-Click", bg="#4CAF50")
             self.auto_status_label.config(text="Auto-click disabled", fg="#666")
         else:
             # Check requirements based on selected mode
@@ -1353,7 +1840,7 @@ Network Quality Assessment:
                 return
 
             self.auto_click_enabled = True
-            self.auto_click_button.config(text="🟢 Disable Auto-Click", bg="#f44336")
+            self.auto_click_button.config(text=" Disable Auto-Click", bg="#f44336")
             self.auto_status_label.config(text=f"Auto-click ON for {auto_mode} events", fg="#4CAF50")
 
     def test_udp_receiver(self):
@@ -1364,8 +1851,8 @@ Network Quality Assessment:
 
         # Simulate UDP events for testing
         test_events = [
-            ("START", datetime.datetime.now().strftime('%H:%M:%S.%f')[:-3]),
-            ("STOP", datetime.datetime.now().strftime('%H:%M:%S.%f')[:-3])
+            ("START", datetime.now().strftime('%H:%M:%S.%f')[:-3]),
+            ("STOP", datetime.now().strftime('%H:%M:%S.%f')[:-3])
         ]
 
         for event_type, timestamp in test_events:
@@ -1429,13 +1916,13 @@ Network Quality Assessment:
         """Set click position for START or STOP buttons"""
         if button_type == "START":
             self.start_click_position = position
-            self.start_position_label.config(text=f"✅ START position: ({position[0]}, {position[1]})",
+            self.start_position_label.config(text=f" START position: ({position[0]}, {position[1]})",
                                              fg="#4CAF50")
             self.start_test_button.config(state="normal")
             self.manual_start_button.config(state="normal")
         else:  # STOP
             self.stop_click_position = position
-            self.stop_position_label.config(text=f"✅ STOP position: ({position[0]}, {position[1]})",
+            self.stop_position_label.config(text=f" STOP position: ({position[0]}, {position[1]})",
                                             fg="#4CAF50")
             self.stop_test_button.config(state="normal")
             self.manual_stop_button.config(state="normal")
@@ -1457,7 +1944,7 @@ Network Quality Assessment:
         # Center the dialog
         dialog.transient(self.root)
 
-        emoji = "🟢" if button_type == "START" else "🔴"
+        emoji = "" if button_type == "START" else ""
         tk.Label(dialog, text=f"Enter {emoji} {button_type} click coordinates:",
                  bg="#f0f0f0", font=("Arial", 12, "bold")).pack(pady=15)
 
@@ -1503,7 +1990,7 @@ Network Quality Assessment:
             messagebox.showerror("No Position", f"Please set a {button_type} click position first!")
             return
 
-        emoji = "🟢" if button_type == "START" else "🔴"
+        emoji = "" if button_type == "START" else ""
         result = messagebox.askyesno("Test Click",
                                      f"Perform test {emoji} {button_type} click at position {position}?\n\n"
                                      f"This will immediately click at that location.")
@@ -1520,13 +2007,13 @@ Network Quality Assessment:
         """Update the main status message based on current state"""
         if self.udp_listening and (self.start_click_position or self.stop_click_position):
             if self.start_click_position and self.stop_click_position:
-                self.status_label.config(text="✅ Ready for auto-click - both START and STOP positions set",
+                self.status_label.config(text=" Ready for auto-click - both START and STOP positions set",
                                          fg="#4CAF50")
             elif self.start_click_position:
-                self.status_label.config(text="⚠️ START position set - consider setting STOP position too",
+                self.status_label.config(text=" START position set - consider setting STOP position too",
                                          fg="#FF9800")
             else:
-                self.status_label.config(text="⚠️ STOP position set - consider setting START position too",
+                self.status_label.config(text=" STOP position set - consider setting START position too",
                                          fg="#FF9800")
         elif self.udp_listening:
             self.status_label.config(text="UDP listening - set START/STOP positions for auto-click", fg="#FF9800")
@@ -1534,8 +2021,8 @@ Network Quality Assessment:
             self.status_label.config(text="Ready - Set positions and start UDP listening", fg="#FF9800")
 
     def update_displays(self):
-        # Update current time
-        current = datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3]
+        # Update current time - FIXED
+        current = datetime.now().strftime("%H:%M:%S.%f")[:-3]
         self.current_time_label.config(text=f"Current Time: {current}")
 
         # Update sync status
@@ -1569,7 +2056,7 @@ Network Quality Assessment:
             return
 
         try:
-            timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+            timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
             filename = f"spinview_click_sessions_with_sync_export_{timestamp}.csv"
             filepath = os.path.join(self.log_directory, filename)
 
@@ -1590,13 +2077,13 @@ Network Quality Assessment:
                     stop_pos = session['click_positions']['stop_position'] or (0, 0)
 
                     # Enhanced timestamps with sync
-                    start_local = datetime.datetime.fromtimestamp(session['start_local_timestamp']).strftime(
+                    start_local = datetime.fromtimestamp(session['start_local_timestamp']).strftime(
                         '%Y-%m-%d %H:%M:%S.%f')[:-3]
-                    start_sync = datetime.datetime.fromtimestamp(session['start_sync_timestamp']).strftime(
+                    start_sync = datetime.fromtimestamp(session['start_sync_timestamp']).strftime(
                         '%Y-%m-%d %H:%M:%S.%f')[:-3]
-                    end_local = datetime.datetime.fromtimestamp(session['end_local_timestamp']).strftime(
+                    end_local = datetime.fromtimestamp(session['end_local_timestamp']).strftime(
                         '%Y-%m-%d %H:%M:%S.%f')[:-3]
-                    end_sync = datetime.datetime.fromtimestamp(session['end_sync_timestamp']).strftime(
+                    end_sync = datetime.fromtimestamp(session['end_sync_timestamp']).strftime(
                         '%Y-%m-%d %H:%M:%S.%f')[:-3]
 
                     writer.writerow({
@@ -1622,7 +2109,7 @@ Network Quality Assessment:
                     })
 
             messagebox.showinfo("Export Complete", f"Enhanced CSV with sync data exported to:\n{filepath}")
-            print(f"📊 Enhanced CSV export completed: {filepath}")
+            print(f" Enhanced CSV export completed: {filepath}")
 
         except Exception as e:
             messagebox.showerror("Export Error", f"Failed to export CSV sessions: {str(e)}")
@@ -1634,14 +2121,14 @@ Network Quality Assessment:
             return
 
         try:
-            timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+            timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')  # FIXED
             filename = f"spinview_click_sessions_with_sync_export_{timestamp}.txt"
             filepath = os.path.join(self.log_directory, filename)
 
             with open(filepath, 'w', encoding='utf-8') as txtfile:
                 txtfile.write("SPINVIEW CLICK TIMER SESSION SUMMARY WITH CLOCK SYNC\n")
                 txtfile.write("=" * 60 + "\n")
-                txtfile.write(f"Export Date: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]}\n")
+                txtfile.write(f"Export Date: {datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]}\n")
                 txtfile.write(f"Total Sessions: {len(self.session_logs)}\n")
                 txtfile.write(f"UDP Events Received: {self.events_received}\n")
                 txtfile.write(f"Forwarder IP: {self.forwarder_ip}\n")
@@ -1668,33 +2155,33 @@ Network Quality Assessment:
                     stop_pos = session['click_positions']['stop_position'] or (0, 0)
 
                     # Enhanced timestamps with sync
-                    start_local = datetime.datetime.fromtimestamp(session['start_local_timestamp']).strftime(
+                    start_local = datetime.fromtimestamp(session['start_local_timestamp']).strftime(
                         '%Y-%m-%d %H:%M:%S.%f')[:-3]
-                    start_sync = datetime.datetime.fromtimestamp(session['start_sync_timestamp']).strftime(
+                    start_sync = datetime.fromtimestamp(session['start_sync_timestamp']).strftime(
                         '%Y-%m-%d %H:%M:%S.%f')[:-3]
-                    end_local = datetime.datetime.fromtimestamp(session['end_local_timestamp']).strftime(
+                    end_local = datetime.fromtimestamp(session['end_local_timestamp']).strftime(
                         '%Y-%m-%d %H:%M:%S.%f')[:-3]
-                    end_sync = datetime.datetime.fromtimestamp(session['end_sync_timestamp']).strftime(
+                    end_sync = datetime.fromtimestamp(session['end_sync_timestamp']).strftime(
                         '%Y-%m-%d %H:%M:%S.%f')[:-3]
 
                     txtfile.write(f"Session #{session['session_id']}:\n")
-                    txtfile.write(f"  🟢 START (Local): {start_local} ({session['start_trigger_type']})\n")
+                    txtfile.write(f"   START (Local): {start_local} ({session['start_trigger_type']})\n")
                     txtfile.write(
-                        f"  🟢 START (Sync):  {start_sync} (offset: {session.get('sync_offset_at_start_ms', 0):+.1f}ms)\n")
-                    txtfile.write(f"  🔴 END (Local):   {end_local} ({session.get('end_trigger_type', 'N/A')})\n")
+                        f"   START (Sync):  {start_sync} (offset: {session.get('sync_offset_at_start_ms', 0):+.1f}ms)\n")
+                    txtfile.write(f"   END (Local):   {end_local} ({session.get('end_trigger_type', 'N/A')})\n")
                     txtfile.write(
-                        f"  🔴 END (Sync):    {end_sync} (offset: {session.get('sync_offset_at_end_ms', 0):+.1f}ms)\n")
+                        f"   END (Sync):    {end_sync} (offset: {session.get('sync_offset_at_end_ms', 0):+.1f}ms)\n")
                     txtfile.write(
-                        f"  ⏱️  Duration (Local): {session.get('duration_formatted', 'N/A')} ({session.get('duration_seconds', 0):.3f} seconds)\n")
+                        f"    Duration (Local): {session.get('duration_formatted', 'N/A')} ({session.get('duration_seconds', 0):.3f} seconds)\n")
                     txtfile.write(
-                        f"  ⏱️  Duration (Sync):  {session.get('sync_duration_formatted', 'N/A')} ({session.get('sync_duration_seconds', 0):.3f} seconds)\n")
-                    txtfile.write(f"  🖱️  Click Positions: START{start_pos} STOP{stop_pos}\n")
-                    txtfile.write(f"  📡 UDP Events: {session['total_udp_events']}\n")
-                    txtfile.write(f"  🕐 Sync Accuracy: ±{session.get('sync_accuracy_at_start_ms', 0):.1f}ms\n")
+                        f"    Duration (Sync):  {session.get('sync_duration_formatted', 'N/A')} ({session.get('sync_duration_seconds', 0):.3f} seconds)\n")
+                    txtfile.write(f"    Click Positions: START{start_pos} STOP{stop_pos}\n")
+                    txtfile.write(f"   UDP Events: {session['total_udp_events']}\n")
+                    txtfile.write(f"   Sync Accuracy: ±{session.get('sync_accuracy_at_start_ms', 0):.1f}ms\n")
                     txtfile.write("-" * 60 + "\n")
 
             messagebox.showinfo("Export Complete", f"Enhanced TXT with sync data exported to:\n{filepath}")
-            print(f"📄 Enhanced TXT export completed: {filepath}")
+            print(f" Enhanced TXT export completed: {filepath}")
 
         except Exception as e:
             messagebox.showerror("Export Error", f"Failed to export TXT sessions: {str(e)}")
@@ -1737,7 +2224,7 @@ Network Quality Assessment:
         avg_duration_local = total_duration_local / total_sessions if total_sessions > 0 else 0
         avg_duration_sync = total_duration_sync / total_sessions if total_sessions > 0 else 0
 
-        tk.Label(summary_frame, text="📊 Enhanced Session Summary with Clock Sync",
+        tk.Label(summary_frame, text=" Enhanced Session Summary with Clock Sync",
                  font=("Arial", 14, "bold"), bg="#f0f0f0").pack()
 
         summary_text = f"""
@@ -1754,7 +2241,7 @@ Current Clock Sync Status: {self.sync_manager.format_sync_status()}
                  font=("Arial", 10), bg="#f0f0f0", justify="left").pack()
 
         # Detailed session list
-        tk.Label(details_window, text="📋 Detailed Session List with Sync Data",
+        tk.Label(details_window, text=" Detailed Session List with Sync Data",
                  font=("Arial", 12, "bold"), bg="#f0f0f0").pack(pady=(10, 5))
 
         # Create text widget with scrollbar for detailed view
@@ -1772,26 +2259,26 @@ Current Clock Sync Status: {self.sync_manager.format_sync_status()}
         # Populate with enhanced session details
         for session in self.session_logs:
             # Enhanced timestamps with sync
-            start_local = datetime.datetime.fromtimestamp(session['start_local_timestamp']).strftime(
+            start_local = datetime.fromtimestamp(session['start_local_timestamp']).strftime(
                 '%Y-%m-%d %H:%M:%S.%f')[:-3]
-            start_sync = datetime.datetime.fromtimestamp(session['start_sync_timestamp']).strftime(
+            start_sync = datetime.fromtimestamp(session['start_sync_timestamp']).strftime(
                 '%Y-%m-%d %H:%M:%S.%f')[:-3]
-            end_local = datetime.datetime.fromtimestamp(session['end_local_timestamp']).strftime(
+            end_local = datetime.fromtimestamp(session['end_local_timestamp']).strftime(
                 '%Y-%m-%d %H:%M:%S.%f')[:-3]
-            end_sync = datetime.datetime.fromtimestamp(session['end_sync_timestamp']).strftime('%Y-%m-%d %H:%M:%S.%f')[
+            end_sync = datetime.fromtimestamp(session['end_sync_timestamp']).strftime('%Y-%m-%d %H:%M:%S.%f')[
                        :-3]
 
             session_text = f"""
 Session #{session['session_id']} (Enhanced with Clock Sync):
-  🟢 START (Local): {start_local} ({session['start_trigger_type']})
-  🟢 START (Sync):  {start_sync} (offset: {session.get('sync_offset_at_start_ms', 0):+.1f}ms)
-  🔴 END (Local):   {end_local} ({session.get('end_trigger_type', 'N/A')})
-  🔴 END (Sync):    {end_sync} (offset: {session.get('sync_offset_at_end_ms', 0):+.1f}ms)
-  ⏱️  Duration (Local): {session.get('duration_formatted', 'N/A')} ({session.get('duration_seconds', 0):.3f}s)
-  ⏱️  Duration (Sync):  {session.get('sync_duration_formatted', 'N/A')} ({session.get('sync_duration_seconds', 0):.3f}s)
-  🖱️  Click Positions: START{session['click_positions']['start_position']} STOP{session['click_positions']['stop_position']}
-  📡 UDP Events: {session['total_udp_events']}
-  🕐 Sync Accuracy: ±{session.get('sync_accuracy_at_start_ms', 0):.1f}ms
+   START (Local): {start_local} ({session['start_trigger_type']})
+   START (Sync):  {start_sync} (offset: {session.get('sync_offset_at_start_ms', 0):+.1f}ms)
+   END (Local):   {end_local} ({session.get('end_trigger_type', 'N/A')})
+   END (Sync):    {end_sync} (offset: {session.get('sync_offset_at_end_ms', 0):+.1f}ms)
+    Duration (Local): {session.get('duration_formatted', 'N/A')} ({session.get('duration_seconds', 0):.3f}s)
+    Duration (Sync):  {session.get('sync_duration_formatted', 'N/A')} ({session.get('sync_duration_seconds', 0):.3f}s)
+    Click Positions: START{session['click_positions']['start_position']} STOP{session['click_positions']['stop_position']}
+   UDP Events: {session['total_udp_events']}
+   Sync Accuracy: ±{session.get('sync_accuracy_at_start_ms', 0):.1f}ms
 {'=' * 80}
 """
             text_widget.insert(tk.END, session_text)
@@ -1811,22 +2298,299 @@ Session #{session['session_id']} (Enhanced with Clock Sync):
         if self.udp_listening:
             self.stop_udp_listening()
 
+    # Add these improved methods to your camera_udp.py file:
+
+    def _update_sync_status_after_force(self):
+        """Update status after force sync completes"""
+        offset_ms = self.sync_manager.time_offset * 1000
+        accuracy_ms = self.sync_manager.sync_accuracy * 1000 if self.sync_manager.sync_accuracy else 0
+        measurements = len(self.sync_manager.time_differences)
+
+        if measurements >= 5:
+            self.status_label.config(
+                text=f"✓ Sync updated: {offset_ms:+.1f}ms offset, ±{accuracy_ms:.1f}ms accuracy ({measurements} measurements)",
+                fg="#4CAF50"
+            )
+            print(f"✓ Force sync completed: {offset_ms:+.1f}ms offset with ±{accuracy_ms:.1f}ms accuracy")
+
+            if abs(offset_ms) > 500:
+                print("⚠ Offset still high - check network connection or try multiple force syncs")
+        else:
+            self.status_label.config(text="⚠ Force sync completed but insufficient measurements", fg="#FF9800")
+
+    def continuous_sync(self):
+        """Continuously sync with forwarder - improved version"""
+        sync_interval = 30  # Start with 30 seconds
+
+        while True:
+            try:
+                # Adjust sync interval based on current accuracy
+                if hasattr(self.sync_manager, 'sync_accuracy') and self.sync_manager.sync_accuracy:
+                    accuracy_ms = self.sync_manager.sync_accuracy * 1000
+                    if accuracy_ms > 50:  # Poor accuracy
+                        sync_interval = 15  # Sync more frequently
+                    elif accuracy_ms < 10:  # Good accuracy
+                        sync_interval = 60  # Sync less frequently
+                    else:
+                        sync_interval = 30  # Default
+
+                self.sync_manager.sync_with_remote(self.forwarder_ip)
+                time.sleep(sync_interval)
+
+            except Exception as e:
+                print(f"⚠ Continuous sync error: {e}")
+                time.sleep(60)  # Wait longer on error
+
+    def show_advanced_sync_diagnostics(self):
+        """Show advanced sync diagnostics window with proper window management"""
+
+        # Check if a diagnostic window is already open
+        for window in self.diagnostic_windows[:]:  # Use slice to avoid modification during iteration
+            try:
+                if window.winfo_exists():
+                    # Window exists, bring it to front
+                    window.lift()
+                    window.focus_force()
+                    return
+            except tk.TclError:
+                # Window was destroyed, remove from list
+                self.diagnostic_windows.remove(window)
+
+        # Create new diagnostic window
+        diag_window = tk.Toplevel(self.root)
+        diag_window.title("Advanced Sync Diagnostics")
+        diag_window.geometry("700x500")
+        diag_window.configure(bg="#f0f0f0")
+
+        # Add to tracking list
+        self.diagnostic_windows.append(diag_window)
+
+        # Handle window closing
+        def on_diag_close():
+            if diag_window in self.diagnostic_windows:
+                self.diagnostic_windows.remove(diag_window)
+            diag_window.destroy()
+
+        diag_window.protocol("WM_DELETE_WINDOW", on_diag_close)
+
+        # Title
+        tk.Label(diag_window, text="🔧 Advanced Sync Diagnostics",
+                 font=("Arial", 14, "bold"), bg="#f0f0f0").pack(pady=10)
+
+        # Diagnostics display
+        diag_frame = tk.Frame(diag_window, bg="#f0f0f0")
+        diag_frame.pack(pady=10, padx=20, fill="both", expand=True)
+
+        diag_text = tk.Text(diag_frame, font=("Courier", 9), wrap=tk.WORD, height=20)
+        scrollbar = tk.Scrollbar(diag_frame, command=diag_text.yview)
+        diag_text.config(yscrollcommand=scrollbar.set)
+
+        diag_text.pack(side=tk.LEFT, fill="both", expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        # Get detailed diagnostics
+        detailed_stats = self.sync_manager.get_detailed_sync_stats()
+
+        # Add network diagnostics
+        network_diag = self._get_network_diagnostics()
+
+        # Combine all diagnostics
+        full_diagnostics = f"""{detailed_stats}
+
+    {network_diag}
+
+    🔧 TROUBLESHOOTING TIPS:
+    {'=' * 40}
+    If offset is > 1000ms:
+      • Check if both computers are on same network
+      • Verify IP addresses are correct
+      • Try 'Reset Sync Data' and multiple force syncs
+      • Check Windows time sync settings
+
+    If offset is 100-1000ms:
+      • Network latency may be high
+      • Try force sync multiple times
+      • Check for network congestion
+
+    If offset is < 100ms:
+      • This is good! Normal network jitter
+
+    If sync keeps failing:
+      • Check firewall settings (port {self.sync_manager.sync_port})
+      • Verify forwarder is running and sync service started
+      • Check network connectivity between computers
+
+    RECOMMENDED ACTIONS:
+      • For offsets > 500ms: Reset sync data and force sync 3+ times
+      • For unstable sync: Check network stability
+      • For consistent offset: May be actual clock difference
+    """
+
+        diag_text.insert(tk.END, full_diagnostics)
+        diag_text.config(state=tk.DISABLED)
+
+        # Action buttons
+        button_frame = tk.Frame(diag_window, bg="#f0f0f0")
+        button_frame.pack(pady=10, fill="x")
+
+        tk.Button(button_frame, text="🔄 Reset Sync Data",
+                  command=lambda: self._reset_sync_data_with_refresh(diag_text, detailed_stats, network_diag),
+                  bg="#FF9800", fg="white", font=("Arial", 10)).pack(side=tk.LEFT, padx=5)
+
+        tk.Button(button_frame, text="⚡ Force Sync x3",
+                  command=lambda: self._triple_force_sync_with_refresh(diag_text, detailed_stats, network_diag),
+                  bg="#4CAF50", fg="white", font=("Arial", 10)).pack(side=tk.LEFT, padx=5)
+
+        tk.Button(button_frame, text="📊 Refresh",
+                  command=lambda: self._refresh_diagnostics(diag_text),
+                  bg="#2196F3", fg="white", font=("Arial", 10)).pack(side=tk.LEFT, padx=5)
+
+        tk.Button(button_frame, text="❌ Close",
+                  command=on_diag_close,
+                  bg="#666", fg="white", font=("Arial", 10)).pack(side=tk.RIGHT, padx=5)
+
+    def _get_network_diagnostics(self):
+        """Get network-related diagnostics"""
+        diag = []
+        diag.append("🌐 NETWORK DIAGNOSTICS")
+        diag.append("=" * 40)
+
+        # Test network connectivity
+        try:
+            import socket
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.settimeout(1)
+
+            # Test if we can reach the forwarder
+            start_time = time.time()
+            result = sock.connect_ex((self.forwarder_ip, self.sync_manager.sync_port))
+            ping_time = (time.time() - start_time) * 1000
+
+            if result == 0:
+                diag.append(f"✓ Network connectivity: OK ({ping_time:.1f}ms)")
+            else:
+                diag.append(f"❌ Network connectivity: Failed (error {result})")
+
+            sock.close()
+        except Exception as e:
+            diag.append(f"⚠ Network test failed: {e}")
+
+        # Check sync port status
+        diag.append(f"Forwarder IP: {self.forwarder_ip}")
+        diag.append(f"Sync Port: {self.sync_manager.sync_port}")
+        diag.append(f"Sync Service Running: {'Yes' if self.sync_manager.sync_listening else 'No'}")
+
+        return "\n".join(diag)
+
+    def _reset_sync_data(self):
+        """Reset sync data and restart"""
+        self.sync_manager.reset_sync_data()
+        messagebox.showinfo("Sync Reset", "Sync data has been reset. Try force sync now.")
+
+    def _reset_sync_data_with_refresh(self, text_widget=None, *args):
+        """Reset sync data and refresh all displays"""
+        self.sync_manager.reset_sync_data()
+
+        # Update all relevant UI elements
+        if hasattr(self, 'sync_status_label'):
+            self.sync_status_label.config(text="🔄 Sync data reset - ready for fresh measurements")
+
+        # Refresh diagnostic window if provided
+        if text_widget:
+            self._refresh_diagnostics(text_widget)
+
+        # Show confirmation
+        print("✓ Sync data reset completed")
+
+    def _triple_force_sync_with_refresh(self, text_widget=None, *args):
+        """Perform triple force sync and refresh displays"""
+
+        def do_triple_sync():
+            for i in range(3):
+                print(f"🔄 Force sync attempt {i + 1}/3")
+                self.sync_manager.force_sync_with_multiple_samples(self.forwarder_ip, samples=10)
+                if i < 2:  # Don't sleep after last attempt
+                    time.sleep(2)
+
+            # Update UI after completion
+            if text_widget:
+                self.root.after(1000, lambda: self._refresh_diagnostics(text_widget))
+
+            self.root.after(1000, lambda: print("✓ Triple force sync completed!"))
+
+        # Run in separate thread to avoid blocking UI
+        threading.Thread(target=do_triple_sync, daemon=True).start()
+
+    def _refresh_diagnostics(self, text_widget):
+        """Refresh the diagnostics display"""
+        text_widget.config(state=tk.NORMAL)
+        text_widget.delete(1.0, tk.END)
+
+        # Get fresh diagnostics
+        detailed_stats = self.sync_manager.get_detailed_sync_stats()
+        network_diag = self._get_network_diagnostics()
+
+        # Update display
+        full_diagnostics = f"{detailed_stats}\n\n{network_diag}"
+        text_widget.insert(tk.END, full_diagnostics)
+        text_widget.config(state=tk.DISABLED)
+
+    # Update your create_clock_sync_section method to add the new diagnostic button:
+    def create_clock_sync_section(self):
+        """Enhanced clock synchronization status section"""
+        sync_frame = tk.LabelFrame(self.root, text="🕐 Clock Synchronization",
+                                   font=("Arial", 10, "bold"), bg="#f0f0f0",
+                                   padx=8, pady=8)
+        sync_frame.pack(pady=8, padx=15, fill="x")
+
+        # Sync status display
+        self.sync_status_label = tk.Label(sync_frame, text="🔄 Initializing clock sync...",
+                                          bg="#f0f0f0", fg="#FF9800",
+                                          font=("Arial", 9), wraplength=400)
+        self.sync_status_label.pack(pady=3)
+
+        # Sync controls - Enhanced
+        sync_controls = tk.Frame(sync_frame, bg="#f0f0f0")
+        sync_controls.pack(pady=5, fill="x")
+
+        tk.Button(sync_controls, text="⚡ Force Sync",
+                  command=self.force_sync_update,
+                  bg="#2196F3", fg="white",
+                  font=("Arial", 9), width=12).pack(side=tk.LEFT, padx=2)
+
+        tk.Button(sync_controls, text="📊 Sync Stats",
+                  command=self.show_sync_statistics,
+                  bg="#4CAF50", fg="white",
+                  font=("Arial", 9), width=12).pack(side=tk.LEFT, padx=2)
+
+        tk.Button(sync_controls, text="🔧 Diagnostics",
+                  command=self.show_advanced_sync_diagnostics,
+                  bg="#FF9800", fg="white",
+                  font=("Arial", 9), width=12).pack(side=tk.LEFT, padx=2)
+
+        tk.Button(sync_controls, text="🔄 Live Monitor",
+                  command=self.show_live_sync_monitor,
+                  bg="#9C27B0", fg="white",
+                  font=("Arial", 9), width=12).pack(side=tk.LEFT, padx=2)
+
+
+
 
 def main():
-    print("🖱️ ENHANCED UDP TRIGGERED CLICK TIMER WITH CLOCK SYNC")
+    print(" ENHANCED UDP TRIGGERED CLICK TIMER WITH CLOCK SYNC")
     print("=" * 65)
     print("Enhanced version with comprehensive session logging")
-    print("🕐 NEW: Clock synchronization with forwarder computer")
-    print("📊 Logs click timing with microsecond precision")
-    print("🔄 Measures network transmission delays")
-    print("⚡ Auto-saves daily logs with sync data")
+    print(" NEW: Clock synchronization with forwarder computer")
+    print(" Logs click timing with microsecond precision")
+    print(" Measures network transmission delays")
+    print(" Auto-saves daily logs with sync data")
     print()
 
     # Check if mouse.ico exists
     if os.path.exists("mouse.ico"):
-        print("🖱️ Icon: mouse.ico found")
+        print(" Icon: mouse.ico found")
     else:
-        print("⚠️ mouse.ico not found - using default icon")
+        print(" mouse.ico not found - using default icon")
 
     # Check if required packages are available
     try:
