@@ -1,7 +1,6 @@
 import datetime as dt
 import tkinter as tk
 from tkinter import messagebox
-from datetime import datetime
 import time
 import threading
 import pyautogui
@@ -13,6 +12,10 @@ import json
 import statistics
 from pathlib import Path
 from PIL import Image, ImageTk, ImageDraw
+import ctypes
+import platform
+from datetime import datetime, timedelta
+from shared_logging import shared_logger
 
 
 class ClockSyncManager:
@@ -354,6 +357,109 @@ class ClockSyncManager:
         return "\n".join(stats)
 
 
+class SystemClockAdjuster:
+    """Handle system clock adjustments for both Windows and Linux"""
+
+    @staticmethod
+    def can_adjust_clock():
+        """Check if we have permission to adjust system clock"""
+        try:
+            if platform.system() == "Windows":
+                return ctypes.windll.shell32.IsUserAnAdmin()
+            else:
+                return os.geteuid() == 0
+        except:
+            return False
+
+    @staticmethod
+    def adjust_system_clock(offset_seconds):
+        """Adjust system clock by offset_seconds"""
+        try:
+            if platform.system() == "Windows":
+                return SystemClockAdjuster._adjust_windows_clock(offset_seconds)
+            else:
+                return SystemClockAdjuster._adjust_linux_clock(offset_seconds)
+        except Exception as e:
+            print(f"⚠ Clock adjustment failed: {e}")
+            return False
+
+    @staticmethod
+    def _adjust_windows_clock(offset_seconds):
+        """Adjust Windows system clock"""
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            # Get current system time
+            class SYSTEMTIME(ctypes.Structure):
+                _fields_ = [
+                    ('wYear', wintypes.WORD),
+                    ('wMonth', wintypes.WORD),
+                    ('wDayOfWeek', wintypes.WORD),
+                    ('wDay', wintypes.WORD),
+                    ('wHour', wintypes.WORD),
+                    ('wMinute', wintypes.WORD),
+                    ('wSecond', wintypes.WORD),
+                    ('wMilliseconds', wintypes.WORD),
+                ]
+
+            # Calculate new time
+            current_time = datetime.now()
+            new_time = current_time + timedelta(seconds=offset_seconds)
+
+            # Set up SYSTEMTIME structure
+            st = SYSTEMTIME()
+            st.wYear = new_time.year
+            st.wMonth = new_time.month
+            st.wDay = new_time.day
+            st.wHour = new_time.hour
+            st.wMinute = new_time.minute
+            st.wSecond = new_time.second
+            st.wMilliseconds = new_time.microsecond // 1000
+            st.wDayOfWeek = new_time.weekday()
+
+            # Set system time
+            result = ctypes.windll.kernel32.SetSystemTime(ctypes.byref(st))
+
+            if result:
+                print(f"✅ Windows clock adjusted by {offset_seconds * 1000:+.1f}ms")
+                return True
+            else:
+                print(f"❌ Windows clock adjustment failed")
+                return False
+
+        except Exception as e:
+            print(f"⚠ Windows clock adjustment error: {e}")
+            return False
+
+    @staticmethod
+    def _adjust_linux_clock(offset_seconds):
+        """Adjust Linux system clock"""
+        try:
+            import subprocess
+
+            # Calculate new time
+            current_time = datetime.now()
+            new_time = current_time + timedelta(seconds=offset_seconds)
+
+            # Format for date command
+            time_string = new_time.strftime("%Y-%m-%d %H:%M:%S")
+
+            # Use date command to set system time
+            result = subprocess.run(['sudo', 'date', '-s', time_string],
+                                    capture_output=True, text=True)
+
+            if result.returncode == 0:
+                print(f"✅ Linux clock adjusted by {offset_seconds * 1000:+.1f}ms")
+                return True
+            else:
+                print(f"❌ Linux clock adjustment failed: {result.stderr}")
+                return False
+
+        except Exception as e:
+            print(f"⚠ Linux clock adjustment error: {e}")
+            return False
+
 class ScreenOverlay:
     def __init__(self, parent_app, screenshot, button_type="START"):
         self.parent_app = parent_app
@@ -467,7 +573,7 @@ class ScreenOverlay:
 
 
 class UDPTriggeredClickTimerWithLogging:
-    # Replace the __init__ method and create_widgets methods in your camera_udp.py with these compact versions:
+    # Replace the __init__ method and create_widgets methods in your click_receiver.py with these compact versions:
 
     def __init__(self, root):
         self.root = root
@@ -503,7 +609,7 @@ class UDPTriggeredClickTimerWithLogging:
         # SESSION LOGGING
         self.current_session = None
         self.session_logs = []
-        self.log_directory = str(Path.home() / "SpinView_Click_Logs")
+        self.log_directory = shared_logger.get_camera_log_directory()
 
         # Auto-click state
         self.auto_click_enabled = False
@@ -843,10 +949,11 @@ class UDPTriggeredClickTimerWithLogging:
     def ensure_log_directory(self):
         """Create log directory if it doesn't exist"""
         try:
-            os.makedirs(self.log_directory, exist_ok=True)
-            print(f" Session log directory: {self.log_directory}")
+            # Directory is already created by shared_logger, just print info
+            print(f"📁 Camera log directory: {self.log_directory}")
+            shared_logger.print_directory_structure()
         except Exception as e:
-            print(f" Error creating log directory: {e}")
+            print(f"⚠ Error with log directory: {e}")
 
     def set_window_icon(self):
         """Set window icon for both local and PyInstaller environments"""
@@ -2058,7 +2165,7 @@ class UDPTriggeredClickTimerWithLogging:
         try:
             timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
             filename = f"spinview_click_sessions_with_sync_export_{timestamp}.csv"
-            filepath = os.path.join(self.log_directory, filename)
+            filepath = shared_logger.get_log_file_path('export', filename)
 
             with open(filepath, 'w', newline='', encoding='utf-8') as csvfile:
                 fieldnames = ['session_id', 'start_timestamp_local', 'start_timestamp_sync', 'end_timestamp_local',
@@ -2123,7 +2230,7 @@ class UDPTriggeredClickTimerWithLogging:
         try:
             timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')  # FIXED
             filename = f"spinview_click_sessions_with_sync_export_{timestamp}.txt"
-            filepath = os.path.join(self.log_directory, filename)
+            filepath = shared_logger.get_log_file_path('export', filename)
 
             with open(filepath, 'w', encoding='utf-8') as txtfile:
                 txtfile.write("SPINVIEW CLICK TIMER SESSION SUMMARY WITH CLOCK SYNC\n")
@@ -2298,7 +2405,7 @@ Session #{session['session_id']} (Enhanced with Clock Sync):
         if self.udp_listening:
             self.stop_udp_listening()
 
-    # Add these improved methods to your camera_udp.py file:
+    # Add these improved methods to your click_receiver.py file:
 
     def _update_sync_status_after_force(self):
         """Update status after force sync completes"""
@@ -2573,6 +2680,108 @@ Session #{session['session_id']} (Enhanced with Clock Sync):
                   bg="#9C27B0", fg="white",
                   font=("Arial", 9), width=12).pack(side=tk.LEFT, padx=2)
 
+        def create_compact_sync_section(self):
+            """Compact clock sync section with system clock adjustment"""
+            sync_frame = tk.LabelFrame(self.scrollable_frame, text="🕐 Clock Sync",
+                                       font=("Arial", 9, "bold"), bg="#f0f0f0",
+                                       padx=5, pady=3)
+            sync_frame.pack(pady=3, padx=10, fill="x")
+
+            # Status - more compact
+            self.sync_status_label = tk.Label(sync_frame, text="🔄 Initializing...",
+                                              bg="#f0f0f0", fg="#FF9800",
+                                              font=("Arial", 8), wraplength=350)
+            self.sync_status_label.pack(pady=1)
+
+            # Compact button layout - 2 rows
+            sync_row1 = tk.Frame(sync_frame, bg="#f0f0f0")
+            sync_row1.pack(pady=2, fill="x")
+
+            # UPDATED: Use new force sync with clock adjustment
+            tk.Button(sync_row1, text="🕐 Force+Clock", command=self.force_sync_update_with_clock_adjustment,
+                      bg="#2196F3", fg="white", font=("Arial", 7), width=10).pack(side=tk.LEFT, padx=1)
+
+            tk.Button(sync_row1, text="⚡ Force", command=self.force_sync_update,
+                      bg="#4CAF50", fg="white", font=("Arial", 7), width=8).pack(side=tk.LEFT, padx=1)
+
+            tk.Button(sync_row1, text="📊 Stats", command=self.show_sync_statistics,
+                      bg="#FF9800", fg="white", font=("Arial", 7), width=8).pack(side=tk.LEFT, padx=1)
+
+            tk.Button(sync_row1, text="🔧 Diag", command=self.show_advanced_sync_diagnostics,
+                      bg="#9C27B0", fg="white", font=("Arial", 7), width=8).pack(side=tk.LEFT, padx=1)
+
+        def force_sync_update_with_clock_adjustment(self):
+            """Force sync update with option to adjust system clock"""
+            print("🔄 Starting enhanced force sync with clock adjustment option...")
+
+            # Check current offset
+            current_offset_ms = abs(self.sync_manager.time_offset * 1000)
+
+            # If offset is large, offer to adjust system clock
+            adjust_clock = False
+            if current_offset_ms > 100:  # More than 100ms
+                if SystemClockAdjuster.can_adjust_clock():
+                    result = messagebox.askyesno(
+                        "Large Clock Offset Detected",
+                        f"Current offset is {self.sync_manager.time_offset * 1000:+.1f}ms.\n\n"
+                        f"Would you like to adjust the system clock to reduce this offset?\n\n"
+                        f"This requires administrator privileges and will change your computer's time.",
+                        icon="warning"
+                    )
+                    adjust_clock = result
+                else:
+                    messagebox.showwarning(
+                        "Permission Required",
+                        f"Current offset is {self.sync_manager.time_offset * 1000:+.1f}ms.\n\n"
+                        f"To adjust system clock, please run as Administrator (Windows) or with sudo (Linux)."
+                    )
+
+            # Perform enhanced force sync
+            if self.sync_manager.force_sync_with_multiple_samples(self.forwarder_ip, samples=20):
+                self.status_label.config(text="🔄 Enhanced sync in progress...", fg="#4CAF50")
+
+                # Wait for sync to complete
+                self.root.after(3000, lambda: self._complete_force_sync_with_adjustment(adjust_clock))
+            else:
+                self.status_label.config(text="❌ Enhanced sync failed", fg="#f44336")
+
+        def _complete_force_sync_with_adjustment(self, adjust_clock):
+            """Complete force sync and optionally adjust clock"""
+            offset_ms = self.sync_manager.time_offset * 1000
+            accuracy_ms = self.sync_manager.sync_accuracy * 1000 if self.sync_manager.sync_accuracy else 0
+
+            # Adjust system clock if requested and offset is significant
+            clock_adjusted = False
+            if adjust_clock and abs(offset_ms) > 10:
+                clock_adjusted = SystemClockAdjuster.adjust_system_clock(self.sync_manager.time_offset)
+
+                if clock_adjusted:
+                    # Reset sync data after clock adjustment
+                    self.sync_manager.reset_sync_data()
+                    # Do another quick sync to verify
+                    self.root.after(1000,
+                                    lambda: self.sync_manager.force_sync_with_multiple_samples(self.forwarder_ip,
+                                                                                               samples=5))
+                    self.status_label.config(
+                        text=f"🕐 System clock adjusted by {offset_ms:+.1f}ms - Re-syncing...",
+                        fg="#4CAF50"
+                    )
+                else:
+                    self.status_label.config(
+                        text=f"⚠ Clock adjustment failed - Offset: {offset_ms:+.1f}ms",
+                        fg="#FF9800"
+                    )
+            else:
+                self.status_label.config(
+                    text=f"✅ Sync complete: {offset_ms:+.1f}ms offset, ±{accuracy_ms:.1f}ms accuracy",
+                    fg="#4CAF50"
+                )
+
+            print(f"✅ Force sync completed:")
+            print(f"   Final offset: {offset_ms:+.1f}ms")
+            print(f"   Accuracy: ±{accuracy_ms:.1f}ms")
+            if clock_adjusted:
+                print(f"   System clock was adjusted")
 
 
 

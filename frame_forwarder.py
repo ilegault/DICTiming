@@ -15,9 +15,15 @@ import signal
 import sys
 import json
 import statistics
-from datetime import datetime
+from tkinter import messagebox
+import tkinter as tk
 from collections import deque
 from pathlib import Path
+import ctypes
+import time
+import platform
+from datetime import datetime, timedelta
+from shared_logging import shared_logger
 
 
 class ClockSyncManager:
@@ -142,7 +148,7 @@ class ClockSyncManager:
                     if len(self.time_differences) >= self.min_measurements_for_sync:
                         self._update_time_offset()
 
-                    self.last_sync_time = datetime.datetime.now()
+                    self.last_sync_time = datetime.now()
 
                     print(f"🕐 Sync measurement: offset={time_diff * 1000:+.1f}ms, rtt={round_trip * 1000:.1f}ms")
                 else:
@@ -290,7 +296,7 @@ class ClockSyncManager:
         if not self.last_sync_time:
             return "⚠ No sync data available"
 
-        age = (datetime.datetime.now() - self.last_sync_time).total_seconds()
+        age = (datetime.now() - self.last_sync_time).total_seconds()
         offset_ms = self.time_offset * 1000
         accuracy_ms = self.sync_accuracy * 1000 if self.sync_accuracy else 0
 
@@ -355,6 +361,259 @@ class ClockSyncManager:
         return "\n".join(stats)
 
 
+class SyncStatusWindow:
+    """Separate window to show sync status without crowding terminal"""
+
+    def __init__(self, forwarder):
+        self.forwarder = forwarder
+        self.window = None
+        self.running = False
+        self.update_thread = None
+
+    def create_window(self):
+        """Create the sync status window"""
+        if self.window and self.window.winfo_exists():
+            self.window.lift()
+            return
+
+        self.window = tk.Tk()
+        self.window.title("Instron Forwarder - Sync Status")
+        self.window.geometry("400x300")
+        self.window.configure(bg="#1e1e1e")
+
+        # Make it stay on top but not steal focus
+        self.window.attributes('-topmost', True)
+        self.window.focus_force()
+        self.window.after(100, lambda: self.window.attributes('-topmost', False))
+
+        # Title
+        title_label = tk.Label(
+            self.window,
+            text="🕐 Clock Sync Status",
+            font=("Consolas", 14, "bold"),
+            bg="#1e1e1e",
+            fg="#00ff00"
+        )
+        title_label.pack(pady=10)
+
+        # Status display
+        self.status_text = tk.Text(
+            self.window,
+            font=("Consolas", 10),
+            bg="#000000",
+            fg="#00ff00",
+            height=12,
+            width=50,
+            state=tk.DISABLED,
+            wrap=tk.WORD
+        )
+        self.status_text.pack(pady=10, padx=10, fill="both", expand=True)
+
+        # Control buttons
+        button_frame = tk.Frame(self.window, bg="#1e1e1e")
+        button_frame.pack(pady=5)
+
+        tk.Button(
+            button_frame,
+            text="🔄 Force Sync",
+            command=self.force_sync,
+            bg="#4CAF50",
+            fg="white",
+            font=("Arial", 9)
+        ).pack(side=tk.LEFT, padx=5)
+
+        tk.Button(
+            button_frame,
+            text="📊 Stats",
+            command=self.show_stats,
+            bg="#2196F3",
+            fg="white",
+            font=("Arial", 9)
+        ).pack(side=tk.LEFT, padx=5)
+
+        tk.Button(
+            button_frame,
+            text="❌ Close",
+            command=self.close_window,
+            bg="#f44336",
+            fg="white",
+            font=("Arial", 9)
+        ).pack(side=tk.LEFT, padx=5)
+
+        # Handle window close
+        self.window.protocol("WM_DELETE_WINDOW", self.close_window)
+
+        # Start updating
+        self.running = True
+        self.update_display()
+
+    def update_display(self):
+        """Update the sync status display"""
+        if not self.running or not self.window or not self.window.winfo_exists():
+            return
+
+        try:
+            # Get sync info
+            sync_info = self.forwarder.sync_manager.get_sync_info()
+            sync_status = self.forwarder.sync_manager.format_sync_status()
+
+            # Get forwarder stats
+            current_time = datetime.now().strftime("%H:%M:%S")
+
+            # Build status text
+            status_content = f"""🕐 SYNC STATUS - {current_time}
+{'=' * 40}
+
+{sync_status}
+
+📊 FORWARDER STATUS:
+   State: {self.forwarder.current_state}
+   Packets Processed: {self.forwarder.packets_processed:,}
+   Events Forwarded: {self.forwarder.events_forwarded}
+   Target: {self.forwarder.camera_ip}:{self.forwarder.camera_port}
+
+🔧 SYNC DETAILS:
+   Offset: {sync_info['time_offset_ms']:+.2f} ms
+   Measurements: {sync_info['measurements_count']}"""
+
+            if sync_info['sync_accuracy_ms']:
+                status_content += f"\n   Accuracy: ±{sync_info['sync_accuracy_ms']:.2f} ms"
+
+            if sync_info['round_trip_avg_ms']:
+                status_content += f"\n   Avg RTT: {sync_info['round_trip_avg_ms']:.2f} ms"
+
+            # Update display
+            self.status_text.config(state=tk.NORMAL)
+            self.status_text.delete(1.0, tk.END)
+            self.status_text.insert(tk.END, status_content)
+            self.status_text.config(state=tk.DISABLED)
+
+            # Schedule next update
+            self.window.after(5000, self.update_display)  # Update every 5 seconds
+
+        except Exception as e:
+            print(f"⚠ Sync window update error: {e}")
+
+    def force_sync(self):
+        """Force sync from window"""
+        self.forwarder.force_sync_update()
+
+    def show_stats(self):
+        """Show detailed stats"""
+        self.forwarder.show_sync_statistics()
+
+    def close_window(self):
+        """Close the sync status window"""
+        self.running = False
+        if self.window:
+            self.window.destroy()
+            self.window = None
+
+
+class SystemClockAdjuster:
+    """Handle system clock adjustments for both Windows and Linux"""
+
+    @staticmethod
+    def can_adjust_clock():
+        """Check if we have permission to adjust system clock"""
+        try:
+            if platform.system() == "Windows":
+                return ctypes.windll.shell32.IsUserAnAdmin()
+            else:
+                return os.geteuid() == 0
+        except:
+            return False
+
+    @staticmethod
+    def adjust_system_clock(offset_seconds):
+        """Adjust system clock by offset_seconds"""
+        try:
+            if platform.system() == "Windows":
+                return SystemClockAdjuster._adjust_windows_clock(offset_seconds)
+            else:
+                return SystemClockAdjuster._adjust_linux_clock(offset_seconds)
+        except Exception as e:
+            print(f"⚠ Clock adjustment failed: {e}")
+            return False
+
+    @staticmethod
+    def _adjust_windows_clock(offset_seconds):
+        """Adjust Windows system clock"""
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            # Get current system time
+            class SYSTEMTIME(ctypes.Structure):
+                _fields_ = [
+                    ('wYear', wintypes.WORD),
+                    ('wMonth', wintypes.WORD),
+                    ('wDayOfWeek', wintypes.WORD),
+                    ('wDay', wintypes.WORD),
+                    ('wHour', wintypes.WORD),
+                    ('wMinute', wintypes.WORD),
+                    ('wSecond', wintypes.WORD),
+                    ('wMilliseconds', wintypes.WORD),
+                ]
+
+            # Calculate new time
+            current_time = datetime.now()
+            new_time = current_time + timedelta(seconds=offset_seconds)
+
+            # Set up SYSTEMTIME structure
+            st = SYSTEMTIME()
+            st.wYear = new_time.year
+            st.wMonth = new_time.month
+            st.wDay = new_time.day
+            st.wHour = new_time.hour
+            st.wMinute = new_time.minute
+            st.wSecond = new_time.second
+            st.wMilliseconds = new_time.microsecond // 1000
+            st.wDayOfWeek = new_time.weekday()
+
+            # Set system time
+            result = ctypes.windll.kernel32.SetSystemTime(ctypes.byref(st))
+
+            if result:
+                print(f"✅ Windows clock adjusted by {offset_seconds * 1000:+.1f}ms")
+                return True
+            else:
+                print(f"❌ Windows clock adjustment failed")
+                return False
+
+        except Exception as e:
+            print(f"⚠ Windows clock adjustment error: {e}")
+            return False
+
+    @staticmethod
+    def _adjust_linux_clock(offset_seconds):
+        """Adjust Linux system clock"""
+        try:
+            import subprocess
+
+            # Calculate new time
+            current_time = datetime.now()
+            new_time = current_time + timedelta(seconds=offset_seconds)
+
+            # Format for date command
+            time_string = new_time.strftime("%Y-%m-%d %H:%M:%S")
+
+            # Use date command to set system time
+            result = subprocess.run(['sudo', 'date', '-s', time_string],
+                                    capture_output=True, text=True)
+
+            if result.returncode == 0:
+                print(f"✅ Linux clock adjusted by {offset_seconds * 1000:+.1f}ms")
+                return True
+            else:
+                print(f"❌ Linux clock adjustment failed: {result.stderr}")
+                return False
+
+        except Exception as e:
+            print(f"⚠ Linux clock adjustment error: {e}")
+            return False
+
+
 class InstronUDPForwarder:
     def __init__(self):
         self.capturing = False
@@ -393,7 +652,7 @@ class InstronUDPForwarder:
         self.session_start_time = None
 
         # LOGGING FUNCTIONALITY - Enhanced with sync
-        self.log_directory = str(Path.home() / "Instron_Forwarder_Logs")
+        self.log_directory = shared_logger.get_forwarder_log_directory()
         self.session_logs = []
         self.current_session = None
         self.ensure_log_directory()
@@ -402,24 +661,50 @@ class InstronUDPForwarder:
         self.start_clock_sync()
 
     def start_clock_sync(self):
-        """Start clock synchronization service"""
+        """Start clock synchronization service - QUIET VERSION"""
         if self.sync_manager.start_sync_service():
-            # Start continuous sync
-            self.sync_thread = threading.Thread(target=self.continuous_sync, daemon=True)
+            # Start quiet continuous sync
+            self.sync_thread = threading.Thread(target=self.continuous_sync_quiet, daemon=True)
             self.sync_thread.start()
-            print(f"✓ Clock sync initialized, will sync with camera at {self.camera_ip}")
+            print(f"✓ Clock sync initialized, will sync quietly with camera at {self.camera_ip}")
+            print(f"💡 Use menu option 9 to show sync status window")
         else:
             print("⚠ Clock sync failed to start - continuing without sync")
 
-    def continuous_sync(self):
-        """Continuously sync with camera computer"""
+    def continuous_sync_quiet(self):
+        """Continuously sync with camera computer - QUIET VERSION"""
+        sync_window = None
+
         while True:
             try:
+                # Perform sync silently
                 self.sync_manager.sync_with_remote(self.camera_ip)
+
+                # Only print sync info if no GUI window is open
+                if not hasattr(self, 'sync_status_window') or not self.sync_status_window.running:
+                    offset_ms = self.sync_manager.time_offset * 1000
+                    if abs(offset_ms) > 100:  # Only show if offset is significant
+                        print(f"🕐 Sync: {offset_ms:+.1f}ms offset")
+
                 time.sleep(30)  # Sync every 30 seconds
+
             except Exception as e:
                 print(f"⚠ Continuous sync error: {e}")
                 time.sleep(60)  # Wait longer on error
+
+    def show_sync_status_window(self):
+        """Show sync status in separate window"""
+        if not hasattr(self, 'sync_status_window'):
+            self.sync_status_window = SyncStatusWindow(self)
+
+        # Run in separate thread to avoid blocking
+        def create_window():
+            self.sync_status_window.create_window()
+            self.sync_status_window.window.mainloop()
+
+        window_thread = threading.Thread(target=create_window, daemon=True)
+        window_thread.start()
+
 
     def setup_signal_handlers(self):
         """Setup signal handlers that only stop forwarding, not the entire app"""
@@ -444,10 +729,11 @@ class InstronUDPForwarder:
     def ensure_log_directory(self):
         """Create log directory if it doesn't exist"""
         try:
-            os.makedirs(self.log_directory, exist_ok=True)
+            # Directory is already created by shared_logger, just print info
             print(f"📁 Forwarder log directory: {self.log_directory}")
+            shared_logger.print_directory_structure()
         except Exception as e:
-            print(f"⚠ Error creating log directory: {e}")
+            print(f"⚠ Error with log directory: {e}")
 
     def find_instron_interface(self):
         """Auto-detect Instron interface"""
@@ -908,7 +1194,7 @@ class InstronUDPForwarder:
         try:
             timestamp = datetime.now().strftime('%Y%m%d')
             filename = f"instron_forwarder_sessions_with_sync_{timestamp}.csv"
-            filepath = os.path.join(self.log_directory, filename)
+            filepath = shared_logger.get_log_file_path('forwarder', filename)
 
             # Append to daily log file
             file_exists = os.path.exists(filepath)
@@ -1005,7 +1291,7 @@ class InstronUDPForwarder:
         """Export CSV logs with microsecond timestamps and sync data"""
         # Export session summary with sync data
         session_file = f"instron_sessions_with_sync_export_{timestamp}.csv"
-        session_path = os.path.join(self.log_directory, session_file)
+        session_path = shared_logger.get_log_file_path('export', session_file)
 
         with open(session_path, 'w', newline='', encoding='utf-8') as csvfile:
             fieldnames = ['session_id', 'start_timestamp_microseconds', 'end_timestamp_microseconds',
@@ -1048,7 +1334,7 @@ class InstronUDPForwarder:
 
         # Export detailed event logs with sync data
         event_file = f"instron_events_with_sync_export_{timestamp}.csv"
-        event_path = os.path.join(self.log_directory, event_file)
+        event_path = shared_logger.get_log_file_path('export', event_file)
 
         with open(event_path, 'w', newline='', encoding='utf-8') as csvfile:
             fieldnames = ['session_id', 'event_timestamp_microseconds', 'event_timestamp_sync',
@@ -1087,7 +1373,7 @@ class InstronUDPForwarder:
         """Export human-readable TXT logs with sync data"""
         # Export session summary as TXT with sync data
         session_file = f"instron_sessions_with_sync_export_{timestamp}.txt"
-        session_path = os.path.join(self.log_directory, session_file)
+        session_path = shared_logger.get_log_file_path('export', session_file)
 
         with open(session_path, 'w', encoding='utf-8') as txtfile:
             txtfile.write("INSTRON FORWARDER SESSION SUMMARY WITH CLOCK SYNC\n")
@@ -1126,7 +1412,7 @@ class InstronUDPForwarder:
 
         # Export detailed event logs as TXT with sync data
         event_file = f"instron_events_with_sync_export_{timestamp}.txt"
-        event_path = os.path.join(self.log_directory, event_file)
+        event_path = shared_logger.get_log_file_path('export', event_file)
 
         with open(event_path, 'w', encoding='utf-8') as txtfile:
             txtfile.write("INSTRON FORWARDER DETAILED EVENT LOG WITH CLOCK SYNC\n")
@@ -1324,13 +1610,13 @@ def main():
             print("📁 6. Export Detailed Logs")
             print("🕐 7. Force Sync Update")
             print("📈 8. View Sync Statistics")
-            print("🚪 9. Exit (shows log file locations)")
+            print("🪟 9. Show Sync Status Window")  # NEW OPTION
+            print("🚪 0. Exit (shows log file locations)")
 
-            choice = input("\nChoice (1-9): ").strip()
+            choice = input("\nChoice (0-9): ").strip()
 
             if choice == "1":
                 forwarder.start_forwarding()
-                # After forwarding ends, reset the interrupt flag and continue menu
                 forwarder.forwarding_interrupted = False
 
             elif choice == "2":
@@ -1358,7 +1644,11 @@ def main():
             elif choice == "8":
                 forwarder.show_sync_statistics()
 
-            elif choice == "9":
+            elif choice == "9":  # NEW: Show sync status window
+                print("🪟 Opening sync status window...")
+                forwarder.show_sync_status_window()
+
+            elif choice == "0":
                 print("🔄 Exiting application...")
                 forwarder.show_final_log_locations()
                 break
