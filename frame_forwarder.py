@@ -23,7 +23,103 @@ import ctypes
 import time
 import platform
 from datetime import datetime, timedelta
-from shared_logging import shared_logger
+
+# Integrated logging functionality (replaces shared_logging dependency)
+class IntegratedLogger:
+    """Integrated logging utility for consistent file management"""
+
+    def __init__(self, app_name):
+        self.app_name = app_name
+        self._setup_directories()
+
+    def _setup_directories(self):
+        """Setup centralized DIC Quality Control directory structure"""
+        # Use Documents folder as the base
+        documents_path = Path.home() / "Documents"
+
+        # Create main DIC Quality Control directory
+        self.main_dic_directory = documents_path / "DIC Quality Control"
+
+        # Create app-specific directory within DIC Quality Control
+        self.base_log_directory = self.main_dic_directory / self.app_name
+        self.export_directory = self.base_log_directory  # Direct export to app folder
+
+        # Create directories
+        self.main_dic_directory.mkdir(parents=True, exist_ok=True)
+        self.base_log_directory.mkdir(parents=True, exist_ok=True)
+
+    def get_forwarder_log_directory(self):
+        """Get the forwarder logs directory path as string"""
+        return str(self.export_directory)
+
+    def get_export_directory(self):
+        """Get the exports directory path as string"""
+        return str(self.export_directory)
+
+    def get_log_file_path(self, directory_type, filename):
+        """Get full path for a log file"""
+        return str(self.export_directory / filename)
+
+    def create_timestamped_filename(self, prefix, extension, include_microseconds=True):
+        """Create a timestamped filename"""
+        if include_microseconds:
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]  # Remove last 3 digits for milliseconds
+        else:
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+        return f"{prefix}_{timestamp}.{extension}"
+
+    def write_csv_log(self, directory_type, filename, data, fieldnames=None):
+        """Write data to a CSV log file"""
+        if not data:
+            return
+
+        if fieldnames is None and data:
+            fieldnames = list(data[0].keys())
+
+        filepath = self.get_log_file_path(directory_type, filename)
+
+        with open(filepath, 'w', newline='', encoding='utf-8') as csvfile:
+            writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(data)
+
+        return filepath
+
+    def append_csv_log(self, directory_type, filename, data, fieldnames=None):
+        """Append data to a CSV log file"""
+        filepath = self.get_log_file_path(directory_type, filename)
+
+        # Convert single dict to list
+        if isinstance(data, dict):
+            data = [data]
+
+        # Check if file exists
+        file_exists = os.path.exists(filepath)
+
+        with open(filepath, 'a', newline='', encoding='utf-8') as csvfile:
+            if fieldnames is None and data:
+                fieldnames = list(data[0].keys())
+
+            writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
+
+            # Write header if file is new
+            if not file_exists:
+                writer.writeheader()
+
+            writer.writerows(data)
+
+        return filepath
+
+    def print_directory_structure(self):
+        """Print the directory structure for debugging"""
+        print(" DIC Quality Control Directory Structure:")
+        print(f"    Main DIC Directory: {self.main_dic_directory}")
+        print(f"    App Folder ({self.app_name}): {self.base_log_directory}")
+        print("    Files are saved directly to the app folder")
+
+# Create logger instance for this app
+shared_logger = IntegratedLogger("Forwarder")
 
 
 class ClockSyncManager:
@@ -47,7 +143,6 @@ class ClockSyncManager:
         self.max_measurements = 50  # Keep more measurements for better accuracy
         self.min_measurements_for_sync = 5  # Require more measurements before updating
         self.outlier_threshold = 2.0  # More aggressive outlier removal
-        self.force_sync_samples = 10  # Take multiple samples during force sync
 
     def start_sync_service(self):
         """Start the clock sync service"""
@@ -61,11 +156,11 @@ class ClockSyncManager:
             sync_thread = threading.Thread(target=self._sync_listener, daemon=True)
             sync_thread.start()
 
-            print(f"✓ Clock sync service started on port {self.sync_port}")
+            print(f" Clock sync service started on port {self.sync_port}")
             return True
 
         except Exception as e:
-            print(f"✗ Clock sync service failed to start: {e}")
+            print(f" Clock sync service failed to start: {e}")
             return False
 
     def stop_sync_service(self):
@@ -85,7 +180,7 @@ class ClockSyncManager:
                 continue
             except Exception as e:
                 if self.sync_listening:
-                    print(f"⚠ Sync listener error: {e}")
+                    print(f" Sync listener error: {e}")
                 break
 
     def _handle_sync_message(self, data, addr):
@@ -150,12 +245,12 @@ class ClockSyncManager:
 
                     self.last_sync_time = datetime.now()
 
-                    print(f"🕐 Sync measurement: offset={time_diff * 1000:+.1f}ms, rtt={round_trip * 1000:.1f}ms")
+                    # Sync measurement completed silently
                 else:
-                    print(f"⚠ Discarded sync measurement: RTT too high ({round_trip * 1000:.1f}ms)")
+                    print(f" Discarded sync measurement: RTT too high ({round_trip * 1000:.1f}ms)")
 
         except Exception as e:
-            print(f"⚠ Sync message handling error: {e}")
+            print(f" Sync message handling error: {e}")
 
     def _update_time_offset(self):
         """Update time offset with improved filtering"""
@@ -174,7 +269,7 @@ class ClockSyncManager:
             offset_change = abs(self.time_offset - old_offset) * 1000
             if offset_change > 10:  # Significant change
                 print(
-                    f"🔄 Clock offset updated: {old_offset * 1000:+.1f}ms → {self.time_offset * 1000:+.1f}ms (change: {offset_change:.1f}ms)")
+                    f" Clock offset updated: {old_offset * 1000:+.1f}ms → {self.time_offset * 1000:+.1f}ms (change: {offset_change:.1f}ms)")
 
     def _advanced_filter_outliers(self, values):
         """Advanced outlier filtering using multiple methods"""
@@ -204,49 +299,7 @@ class ClockSyncManager:
 
         return iqr_filtered
 
-    def force_sync_with_multiple_samples(self, remote_ip, samples=None):
-        """Force sync with multiple rapid samples for better accuracy"""
-        if not self.sync_socket:
-            return False
 
-        samples = samples or self.force_sync_samples
-        print(f"🔄 Starting force sync with {samples} samples...")
-
-        successful_samples = 0
-        start_time = time.time()
-
-        for i in range(samples):
-            try:
-                # Send sync request
-                request = {
-                    'type': 'sync_request',
-                    'timestamp': time.time(),
-                    'sender': 'forwarder' if self.is_forwarder else 'clicker',
-                    'sample_number': i + 1,
-                    'total_samples': samples
-                }
-
-                self.sync_socket.sendto(
-                    json.dumps(request).encode('utf-8'),
-                    (remote_ip, self.sync_port)
-                )
-
-                successful_samples += 1
-
-                # Small delay between samples to avoid overwhelming
-                if i < samples - 1:
-                    time.sleep(0.1)
-
-            except Exception as e:
-                print(f"⚠ Force sync sample {i + 1} failed: {e}")
-
-        # Wait a bit for responses to come back
-        time.sleep(1.0)
-
-        elapsed = time.time() - start_time
-        print(f"✓ Force sync completed: {successful_samples}/{samples} samples sent in {elapsed:.1f}s")
-
-        return successful_samples > 0
 
     def sync_with_remote(self, remote_ip):
         """Regular sync with remote computer (single sample)"""
@@ -269,7 +322,7 @@ class ClockSyncManager:
             return True
 
         except Exception as e:
-            print(f"⚠ Sync request failed: {e}")
+            print(f" Sync request failed: {e}")
             return False
 
     def get_synchronized_timestamp(self):
@@ -277,237 +330,24 @@ class ClockSyncManager:
         local_time = time.time()
         return local_time + self.time_offset
 
-    def get_sync_info(self):
-        """Get current synchronization information"""
-        return {
-            'time_offset_ms': self.time_offset * 1000,
-            'sync_accuracy_ms': self.sync_accuracy * 1000 if self.sync_accuracy else None,
-            'last_sync': self.last_sync_time.isoformat() if self.last_sync_time else None,
-            'round_trip_avg_ms': statistics.mean(self.round_trip_times) * 1000 if self.round_trip_times else None,
-            'round_trip_min_ms': min(self.round_trip_times) * 1000 if self.round_trip_times else None,
-            'round_trip_max_ms': max(self.round_trip_times) * 1000 if self.round_trip_times else None,
-            'measurements_count': len(self.time_differences),
-            'measurements_filtered': len(
-                self._advanced_filter_outliers(self.time_differences)) if self.time_differences else 0
-        }
 
-    def format_sync_status(self):
-        """Format sync status for display"""
-        if not self.last_sync_time:
-            return "⚠ No sync data available"
 
-        age = (datetime.now() - self.last_sync_time).total_seconds()
-        offset_ms = self.time_offset * 1000
-        accuracy_ms = self.sync_accuracy * 1000 if self.sync_accuracy else 0
 
-        status_emoji = "✅" if abs(offset_ms) < 50 and accuracy_ms < 10 else "⚠" if abs(offset_ms) < 100 else "❌"
-
-        return f"""{status_emoji} Clock Sync Status:
-   Offset: {offset_ms:+.1f}ms (remote vs local)
-   Accuracy: ±{accuracy_ms:.1f}ms
-   Last sync: {age:.0f}s ago
-   Measurements: {len(self.time_differences)} ({len(self._advanced_filter_outliers(self.time_differences))} filtered)"""
 
     def reset_sync_data(self):
         """Reset all sync measurements and start fresh"""
-        print("🔄 Resetting all sync data...")
+        print(" Resetting all sync data...")
         self.time_offset = 0.0
         self.sync_accuracy = None
         self.last_sync_time = None
         self.round_trip_times.clear()
         self.time_differences.clear()
-        print("✓ Sync data reset - ready for fresh measurements")
-
-    def get_detailed_sync_stats(self):
-        """Get detailed statistics for troubleshooting"""
-        if not self.time_differences:
-            return "No sync data available"
-
-        stats = []
-        stats.append(f"📊 DETAILED SYNC STATISTICS")
-        stats.append(f"{'=' * 40}")
-        stats.append(f"Total measurements: {len(self.time_differences)}")
-        stats.append(f"Filtered measurements: {len(self._advanced_filter_outliers(self.time_differences))}")
-        stats.append(f"Current offset: {self.time_offset * 1000:+.2f}ms")
-
-        if self.sync_accuracy:
-            stats.append(f"Accuracy (std dev): ±{self.sync_accuracy * 1000:.2f}ms")
-
-        if self.round_trip_times:
-            rtt_ms = [rtt * 1000 for rtt in self.round_trip_times]
-            stats.append(f"Round trip times (ms):")
-            stats.append(f"  Min: {min(rtt_ms):.2f}")
-            stats.append(f"  Max: {max(rtt_ms):.2f}")
-            stats.append(f"  Avg: {statistics.mean(rtt_ms):.2f}")
-            stats.append(f"  Med: {statistics.median(rtt_ms):.2f}")
-
-        if self.time_differences:
-            offset_ms = [diff * 1000 for diff in self.time_differences]
-            filtered_ms = [diff * 1000 for diff in self._advanced_filter_outliers(self.time_differences)]
-
-            stats.append(f"Time differences (all, ms):")
-            stats.append(f"  Min: {min(offset_ms):+.2f}")
-            stats.append(f"  Max: {max(offset_ms):+.2f}")
-            stats.append(f"  Avg: {statistics.mean(offset_ms):+.2f}")
-            stats.append(f"  Med: {statistics.median(offset_ms):+.2f}")
-
-            if filtered_ms:
-                stats.append(f"Time differences (filtered, ms):")
-                stats.append(f"  Min: {min(filtered_ms):+.2f}")
-                stats.append(f"  Max: {max(filtered_ms):+.2f}")
-                stats.append(f"  Avg: {statistics.mean(filtered_ms):+.2f}")
-                stats.append(f"  Med: {statistics.median(filtered_ms):+.2f}")
-
-        return "\n".join(stats)
+        print(" Sync data reset - ready for fresh measurements")
 
 
-class SyncStatusWindow:
-    """Separate window to show sync status without crowding terminal"""
 
-    def __init__(self, forwarder):
-        self.forwarder = forwarder
-        self.window = None
-        self.running = False
-        self.update_thread = None
 
-    def create_window(self):
-        """Create the sync status window"""
-        if self.window and self.window.winfo_exists():
-            self.window.lift()
-            return
 
-        self.window = tk.Tk()
-        self.window.title("Instron Forwarder - Sync Status")
-        self.window.geometry("400x300")
-        self.window.configure(bg="#1e1e1e")
-
-        # Make it stay on top but not steal focus
-        self.window.attributes('-topmost', True)
-        self.window.focus_force()
-        self.window.after(100, lambda: self.window.attributes('-topmost', False))
-
-        # Title
-        title_label = tk.Label(
-            self.window,
-            text="🕐 Clock Sync Status",
-            font=("Consolas", 14, "bold"),
-            bg="#1e1e1e",
-            fg="#00ff00"
-        )
-        title_label.pack(pady=10)
-
-        # Status display
-        self.status_text = tk.Text(
-            self.window,
-            font=("Consolas", 10),
-            bg="#000000",
-            fg="#00ff00",
-            height=12,
-            width=50,
-            state=tk.DISABLED,
-            wrap=tk.WORD
-        )
-        self.status_text.pack(pady=10, padx=10, fill="both", expand=True)
-
-        # Control buttons
-        button_frame = tk.Frame(self.window, bg="#1e1e1e")
-        button_frame.pack(pady=5)
-
-        tk.Button(
-            button_frame,
-            text="🔄 Force Sync",
-            command=self.force_sync,
-            bg="#4CAF50",
-            fg="white",
-            font=("Arial", 9)
-        ).pack(side=tk.LEFT, padx=5)
-
-        tk.Button(
-            button_frame,
-            text="📊 Stats",
-            command=self.show_stats,
-            bg="#2196F3",
-            fg="white",
-            font=("Arial", 9)
-        ).pack(side=tk.LEFT, padx=5)
-
-        tk.Button(
-            button_frame,
-            text="❌ Close",
-            command=self.close_window,
-            bg="#f44336",
-            fg="white",
-            font=("Arial", 9)
-        ).pack(side=tk.LEFT, padx=5)
-
-        # Handle window close
-        self.window.protocol("WM_DELETE_WINDOW", self.close_window)
-
-        # Start updating
-        self.running = True
-        self.update_display()
-
-    def update_display(self):
-        """Update the sync status display"""
-        if not self.running or not self.window or not self.window.winfo_exists():
-            return
-
-        try:
-            # Get sync info
-            sync_info = self.forwarder.sync_manager.get_sync_info()
-            sync_status = self.forwarder.sync_manager.format_sync_status()
-
-            # Get forwarder stats
-            current_time = datetime.now().strftime("%H:%M:%S")
-
-            # Build status text
-            status_content = f"""🕐 SYNC STATUS - {current_time}
-{'=' * 40}
-
-{sync_status}
-
-📊 FORWARDER STATUS:
-   State: {self.forwarder.current_state}
-   Packets Processed: {self.forwarder.packets_processed:,}
-   Events Forwarded: {self.forwarder.events_forwarded}
-   Target: {self.forwarder.camera_ip}:{self.forwarder.camera_port}
-
-🔧 SYNC DETAILS:
-   Offset: {sync_info['time_offset_ms']:+.2f} ms
-   Measurements: {sync_info['measurements_count']}"""
-
-            if sync_info['sync_accuracy_ms']:
-                status_content += f"\n   Accuracy: ±{sync_info['sync_accuracy_ms']:.2f} ms"
-
-            if sync_info['round_trip_avg_ms']:
-                status_content += f"\n   Avg RTT: {sync_info['round_trip_avg_ms']:.2f} ms"
-
-            # Update display
-            self.status_text.config(state=tk.NORMAL)
-            self.status_text.delete(1.0, tk.END)
-            self.status_text.insert(tk.END, status_content)
-            self.status_text.config(state=tk.DISABLED)
-
-            # Schedule next update
-            self.window.after(5000, self.update_display)  # Update every 5 seconds
-
-        except Exception as e:
-            print(f"⚠ Sync window update error: {e}")
-
-    def force_sync(self):
-        """Force sync from window"""
-        self.forwarder.force_sync_update()
-
-    def show_stats(self):
-        """Show detailed stats"""
-        self.forwarder.show_sync_statistics()
-
-    def close_window(self):
-        """Close the sync status window"""
-        self.running = False
-        if self.window:
-            self.window.destroy()
-            self.window = None
 
 
 class SystemClockAdjuster:
@@ -533,7 +373,7 @@ class SystemClockAdjuster:
             else:
                 return SystemClockAdjuster._adjust_linux_clock(offset_seconds)
         except Exception as e:
-            print(f"⚠ Clock adjustment failed: {e}")
+            print(f" Clock adjustment failed: {e}")
             return False
 
     @staticmethod
@@ -575,14 +415,14 @@ class SystemClockAdjuster:
             result = ctypes.windll.kernel32.SetSystemTime(ctypes.byref(st))
 
             if result:
-                print(f"✅ Windows clock adjusted by {offset_seconds * 1000:+.1f}ms")
+                print(f" Windows clock adjusted by {offset_seconds * 1000:+.1f}ms")
                 return True
             else:
-                print(f"❌ Windows clock adjustment failed")
+                print(f" Windows clock adjustment failed")
                 return False
 
         except Exception as e:
-            print(f"⚠ Windows clock adjustment error: {e}")
+            print(f" Windows clock adjustment error: {e}")
             return False
 
     @staticmethod
@@ -603,14 +443,14 @@ class SystemClockAdjuster:
                                     capture_output=True, text=True)
 
             if result.returncode == 0:
-                print(f"✅ Linux clock adjusted by {offset_seconds * 1000:+.1f}ms")
+                print(f" Linux clock adjusted by {offset_seconds * 1000:+.1f}ms")
                 return True
             else:
-                print(f"❌ Linux clock adjustment failed: {result.stderr}")
+                print(f" Linux clock adjustment failed: {result.stderr}")
                 return False
 
         except Exception as e:
-            print(f"⚠ Linux clock adjustment error: {e}")
+            print(f" Linux clock adjustment error: {e}")
             return False
 
 
@@ -660,16 +500,17 @@ class InstronUDPForwarder:
         # Start clock sync service
         self.start_clock_sync()
 
+
+
     def start_clock_sync(self):
         """Start clock synchronization service - QUIET VERSION"""
         if self.sync_manager.start_sync_service():
             # Start quiet continuous sync
             self.sync_thread = threading.Thread(target=self.continuous_sync_quiet, daemon=True)
             self.sync_thread.start()
-            print(f"✓ Clock sync initialized, will sync quietly with camera at {self.camera_ip}")
-            print(f"💡 Use menu option 9 to show sync status window")
+            print(f" Clock sync initialized, will sync quietly with camera at {self.camera_ip}")
         else:
-            print("⚠ Clock sync failed to start - continuing without sync")
+            print(" Clock sync failed to start - continuing without sync")
 
     def continuous_sync_quiet(self):
         """Continuously sync with camera computer - QUIET VERSION"""
@@ -680,30 +521,15 @@ class InstronUDPForwarder:
                 # Perform sync silently
                 self.sync_manager.sync_with_remote(self.camera_ip)
 
-                # Only print sync info if no GUI window is open
-                if not hasattr(self, 'sync_status_window') or not self.sync_status_window.running:
-                    offset_ms = self.sync_manager.time_offset * 1000
-                    if abs(offset_ms) > 100:  # Only show if offset is significant
-                        print(f"🕐 Sync: {offset_ms:+.1f}ms offset")
+                # Sync completed silently
 
                 time.sleep(30)  # Sync every 30 seconds
 
             except Exception as e:
-                print(f"⚠ Continuous sync error: {e}")
+                print(f" Continuous sync error: {e}")
                 time.sleep(60)  # Wait longer on error
 
-    def show_sync_status_window(self):
-        """Show sync status in separate window"""
-        if not hasattr(self, 'sync_status_window'):
-            self.sync_status_window = SyncStatusWindow(self)
 
-        # Run in separate thread to avoid blocking
-        def create_window():
-            self.sync_status_window.create_window()
-            self.sync_status_window.window.mainloop()
-
-        window_thread = threading.Thread(target=create_window, daemon=True)
-        window_thread.start()
 
 
     def setup_signal_handlers(self):
@@ -711,12 +537,12 @@ class InstronUDPForwarder:
 
         def forwarding_signal_handler(signum, frame):
             if self.capturing:
-                print(f"\n🛑 Ctrl+C detected - stopping forwarding and returning to menu...")
+                print(f"\n Ctrl+C detected - stopping forwarding and returning to menu...")
                 self.forwarding_interrupted = True
                 self.stop_forwarding()
             else:
                 # If not currently forwarding, then shut down the app
-                print(f"\n🔄 Shutting down application...")
+                print(f"\n Shutting down application...")
                 self.app_shutdown_requested = True
                 self.show_final_log_locations()
                 sys.exit(0)
@@ -730,10 +556,10 @@ class InstronUDPForwarder:
         """Create log directory if it doesn't exist"""
         try:
             # Directory is already created by shared_logger, just print info
-            print(f"📁 Forwarder log directory: {self.log_directory}")
+            print(f" Forwarder log directory: {self.log_directory}")
             shared_logger.print_directory_structure()
         except Exception as e:
-            print(f"⚠ Error with log directory: {e}")
+            print(f" Error with log directory: {e}")
 
     def find_instron_interface(self):
         """Auto-detect Instron interface"""
@@ -754,7 +580,7 @@ class InstronUDPForwarder:
                 try:
                     addr = get_if_addr(iface)
                     if "169.254.1" in addr:
-                        print(f"🔍 Found Instron interface: {iface} ({addr})")
+                        print(f" Found Instron interface: {iface} ({addr})")
                         return iface
                 except:
                     continue
@@ -763,7 +589,7 @@ class InstronUDPForwarder:
             return interfaces[0] if interfaces else None
 
         except Exception as e:
-            print(f"⚠ Interface detection error: {e}")
+            print(f" Interface detection error: {e}")
             return None
 
     def start_new_forwarding_session(self):
@@ -787,7 +613,7 @@ class InstronUDPForwarder:
         }
 
         print(
-            f"🚀 Started forwarding session #{self.current_session['session_id']} at {self.current_session['start_timestamp_str']}")
+            f" Started forwarding session #{self.current_session['session_id']} at {self.current_session['start_timestamp_str']}")
         print(f"   Clock sync offset: {self.current_session['sync_offset_at_start_ms']:+.1f}ms")
 
     def end_forwarding_session(self):
@@ -835,7 +661,7 @@ class InstronUDPForwarder:
         # Add to session logs
         self.session_logs.append(self.current_session.copy())
 
-        print(f"🏁 Ended forwarding session #{self.current_session['session_id']}")
+        print(f" Ended forwarding session #{self.current_session['session_id']}")
         print(
             f"   Duration: {self.current_session['duration_formatted']} (sync: {self.current_session['sync_duration_formatted']})")
         print(f"   Packets: {self.packets_processed}, Events: {self.events_forwarded}")
@@ -967,14 +793,14 @@ class InstronUDPForwarder:
             success = True
 
             # Console feedback with sync info
-            emoji = "🎬" if event_type == "START" else "🛑"
+            emoji = "" if event_type == "START" else ""
             time_str = timestamp.strftime('%H:%M:%S.%f')[:-3]
             offset_ms = self.sync_manager.time_offset * 1000
             print(
                 f"{emoji} {event_type} → UDP sent to {self.camera_ip}:{self.camera_port} at {time_str} (sync: {offset_ms:+.1f}ms)")
 
         except Exception as e:
-            print(f"⚠ UDP send error: {e}")
+            print(f" UDP send error: {e}")
 
         # Log the event attempt with sync data
         self.log_event_sent(event_type, timestamp, success)
@@ -985,18 +811,18 @@ class InstronUDPForwarder:
             from scapy.all import sniff, AsyncSniffer
 
             if not self.interface:
-                print("⚠ No suitable network interface found")
+                print(" No suitable network interface found")
                 return
 
-            print("🎯 INSTRON UDP FORWARDER WITH LOGGING & CLOCK SYNC")
+            print(" INSTRON UDP FORWARDER WITH LOGGING & CLOCK SYNC")
             print("=" * 55)
-            print(f"🔌 Interface: {self.interface}")
-            print(f"📡 Sending to Camera: {self.camera_ip}:{self.camera_port}")
-            print(f"🕐 Clock Sync: {self.sync_manager.format_sync_status()}")
-            print(f"👀 Watching for Instron button events...")
-            print(f"🎬 START events → Enhanced UDP broadcast with sync")
-            print(f"🛑 STOP events → Enhanced UDP broadcast with sync")
-            print(f"📊 Session logging enabled")
+            print(f" Interface: {self.interface}")
+            print(f" Sending to Camera: {self.camera_ip}:{self.camera_port}")
+            print(f" Clock Sync: Active (offset: {self.sync_manager.time_offset * 1000:+.1f}ms)")
+            print(f" Watching for Instron button events...")
+            print(f" START events → Enhanced UDP broadcast with sync")
+            print(f" STOP events → Enhanced UDP broadcast with sync")
+            print(f" Session logging enabled")
             print("Press Ctrl+C to stop forwarding and return to menu")
             print("=" * 55)
 
@@ -1031,22 +857,22 @@ class InstronUDPForwarder:
                 while self.capturing and not self.forwarding_interrupted:
                     time.sleep(0.1)
             except KeyboardInterrupt:
-                print("\n🛑 Ctrl+C detected, stopping forwarding...")
+                print("\n Ctrl+C detected, stopping forwarding...")
                 self.forwarding_interrupted = True
 
             # Ensure clean shutdown of forwarding only
             self.stop_forwarding()
 
             if self.forwarding_interrupted:
-                print("📋 Forwarding stopped - returning to main menu")
+                print(" Forwarding stopped - returning to main menu")
 
         except KeyboardInterrupt:
-            print("\n🛑 Keyboard interrupt, stopping forwarding...")
+            print("\n Keyboard interrupt, stopping forwarding...")
             self.forwarding_interrupted = True
             self.stop_forwarding()
         except Exception as e:
-            print(f"⚠ Forwarding error: {e}")
-            print("💡 Make sure you're running as Administrator")
+            print(f" Forwarding error: {e}")
+            print(" Make sure you're running as Administrator")
             self.stop_forwarding()
 
     def stats_monitor(self):
@@ -1059,7 +885,7 @@ class InstronUDPForwarder:
                 rate = self.packets_processed / elapsed if elapsed > 0 else 0
                 offset_ms = self.sync_manager.time_offset * 1000
 
-                print(f"📊 Stats: {self.packets_processed} packets, "
+                print(f" Stats: {self.packets_processed} packets, "
                       f"{self.events_forwarded} events, "
                       f"{rate:.1f} pkt/sec, "
                       f"State: {self.current_state}, "
@@ -1067,7 +893,7 @@ class InstronUDPForwarder:
 
     def stop_forwarding(self):
         """Stop forwarding with enhanced cleanup - only stops forwarding, not app"""
-        print(f"\n🔄 STOPPING FORWARDER...")
+        print(f"\n STOPPING FORWARDER...")
 
         # Set flags to stop forwarding operations
         self.capturing = False
@@ -1076,35 +902,35 @@ class InstronUDPForwarder:
         if self.sniffer:
             try:
                 self.sniffer.stop()
-                print("✓ Packet sniffer stopped")
+                print(" Packet sniffer stopped")
             except Exception as e:
-                print(f"⚠ Sniffer stop error: {e}")
+                print(f" Sniffer stop error: {e}")
 
         # End current session
         self.end_forwarding_session()
 
-        print(f"\n✅ FORWARDER STOPPED")
+        print(f"\n FORWARDER STOPPED")
         print("=" * 30)
 
         if self.start_time:
             elapsed = time.time() - self.start_time
             rate = self.packets_processed / elapsed if elapsed > 0 else 0
 
-            print(f"⏱ Runtime: {elapsed:.1f} seconds")
-            print(f"📦 Packets processed: {self.packets_processed}")
-            print(f"📡 Events forwarded: {self.events_forwarded}")
-            print(f"⚡ Average rate: {rate:.1f} packets/sec")
+            print(f" Runtime: {elapsed:.1f} seconds")
+            print(f" Packets processed: {self.packets_processed}")
+            print(f" Events forwarded: {self.events_forwarded}")
+            print(f" Average rate: {rate:.1f} packets/sec")
 
-        print("📋 Forwarding session ended - returning to menu")
+        print(" Forwarding session ended - returning to menu")
 
     def show_final_log_locations(self):
         """Show log file locations when app is shutting down"""
-        print(f"\n📁 LOG FILE LOCATIONS:")
+        print(f"\n LOG FILE LOCATIONS:")
         print("=" * 40)
-        print(f"📂 Log Directory: {self.log_directory}")
+        print(f" Log Directory: {self.log_directory}")
 
         if self.session_logs:
-            print(f"📊 Total Sessions Recorded: {len(self.session_logs)}")
+            print(f" Total Sessions Recorded: {len(self.session_logs)}")
 
             # Show recent log files
             try:
@@ -1114,80 +940,26 @@ class InstronUDPForwarder:
                         log_files.append(file)
 
                 if log_files:
-                    print(f"📄 Recent Log Files:")
+                    print(f" Recent Log Files:")
                     for log_file in sorted(log_files)[-5:]:  # Show last 5 files
                         file_path = os.path.join(self.log_directory, log_file)
                         file_size = os.path.getsize(file_path)
                         print(f"   • {log_file} ({file_size:,} bytes)")
                 else:
-                    print(f"📝 No log files found")
+                    print(f" No log files found")
 
             except Exception as e:
-                print(f"⚠ Error listing log files: {e}")
+                print(f" Error listing log files: {e}")
         else:
-            print(f"📝 No sessions recorded in this run")
+            print(f" No sessions recorded in this run")
 
         print("=" * 40)
-        print("👋 Goodbye!")
-        print("💾 All log files saved in the directory above")
+        print(" Goodbye!")
+        print(" All log files saved in the directory above")
 
-    def force_sync_update(self):
-        """Force an immediate sync update"""
-        if self.sync_manager.sync_with_remote(self.camera_ip):
-            print(f"🔄 Sync update requested with camera at {self.camera_ip}")
-            return True
-        else:
-            print(f"⚠ Sync update failed")
-            return False
 
-    def show_sync_statistics(self):
-        """Show detailed sync statistics"""
-        sync_info = self.sync_manager.get_sync_info()
 
-        print("\n🕐 CLOCK SYNCHRONIZATION STATISTICS")
-        print("=" * 50)
-        print(f"Current Status: {self.sync_manager.format_sync_status()}")
-        print(f"\nDetailed Information:")
-        print(f"  Time Offset: {sync_info['time_offset_ms']:+.2f} ms")
-        if sync_info['sync_accuracy_ms'] is not None:
-            print(f"  Sync Accuracy: ±{sync_info['sync_accuracy_ms']:.2f} ms")
-        else:
-            print(f"  Sync Accuracy: Not available")
-        print(f"  Last Sync: {sync_info['last_sync'] or 'Never'}")
-        print(f"  Measurements: {sync_info['measurements_count']}")
-        if sync_info['round_trip_avg_ms'] is not None:
-            print(f"  Avg Round Trip: {sync_info['round_trip_avg_ms']:.2f} ms")
-        else:
-            print(f"  Avg Round Trip: Not available")
 
-        print(f"\nCamera IP: {self.camera_ip}")
-        print(f"Sync Port: {self.sync_manager.sync_port}")
-
-        print(f"\nRecent Time Differences (ms):")
-        if self.sync_manager.time_differences:
-            recent_diffs = [f"{diff * 1000:+.2f}" for diff in self.sync_manager.time_differences[-10:]]
-            print(f"  {recent_diffs}")
-        else:
-            print(f"  No measurements yet")
-
-        print(f"\nRecent Round Trip Times (ms):")
-        if self.sync_manager.round_trip_times:
-            recent_rtts = [f"{rtt * 1000:.2f}" for rtt in self.sync_manager.round_trip_times[-10:]]
-            print(f"  {recent_rtts}")
-        else:
-            print(f"  No measurements yet")
-
-        print(f"\nNetwork Quality Assessment:")
-        if sync_info['time_offset_ms'] is not None:
-            offset_abs = abs(sync_info['time_offset_ms'])
-            if offset_abs < 10:
-                print(f"  ✅ Excellent (<10ms offset)")
-            elif offset_abs < 50:
-                print(f"  ⚠ Good (<50ms offset)")
-            else:
-                print(f"  ❌ Poor (>50ms offset)")
-        else:
-            print(f"  ⚠ No sync data available")
 
     def auto_save_session_log(self):
         """Automatically save session log with microsecond timestamps and sync data"""
@@ -1251,19 +1023,19 @@ class InstronUDPForwarder:
                         'sync_accuracy_end_ms': latest_session.get('sync_accuracy_at_end_ms', 0)
                     })
 
-            print(f"💾 Session auto-saved with sync data to: {filepath}")
+            print(f" Session auto-saved with sync data to: {filepath}")
 
         except Exception as e:
-            print(f"⚠ Auto-save failed: {e}")
+            print(f" Auto-save failed: {e}")
 
     def export_detailed_logs(self):
         """Export detailed event logs with format choice and sync data"""
         if not self.session_logs:
-            print("📝 No sessions to export!")
+            print(" No sessions to export!")
             return
 
         # Ask user for format preference
-        print("\n📊 EXPORT FORMAT OPTIONS:")
+        print("\n EXPORT FORMAT OPTIONS:")
         print("1. CSV files (Excel compatible)")
         print("2. TXT files (human readable)")
         print("3. Both CSV and TXT")
@@ -1271,7 +1043,7 @@ class InstronUDPForwarder:
         format_choice = input("Choose format (1-3): ").strip()
 
         if format_choice not in ['1', '2', '3']:
-            print("⚠ Invalid choice")
+            print(" Invalid choice")
             return
 
         try:
@@ -1285,7 +1057,7 @@ class InstronUDPForwarder:
                 self._export_txt_logs(timestamp)
 
         except Exception as e:
-            print(f"⚠ Export failed: {e}")
+            print(f" Export failed: {e}")
 
     def _export_csv_logs(self, timestamp):
         """Export CSV logs with microsecond timestamps and sync data"""
@@ -1366,8 +1138,8 @@ class InstronUDPForwarder:
                         'sync_accuracy_ms': event.get('sync_accuracy_ms', 0)
                     })
 
-        print(f"📊 CSV Sessions with sync data exported to: {session_path}")
-        print(f"📊 CSV Events with sync data exported to: {event_path}")
+        print(f" CSV Sessions with sync data exported to: {session_path}")
+        print(f" CSV Events with sync data exported to: {event_path}")
 
     def _export_txt_logs(self, timestamp):
         """Export human-readable TXT logs with sync data"""
@@ -1437,8 +1209,8 @@ class InstronUDPForwarder:
                             event.get('sync_timestamp', event.get('local_timestamp', time.time()))).strftime(
                             '%Y-%m-%d %H:%M:%S.%f')
 
-                        status = "✅ SUCCESS" if event['success'] else "❌ FAILED"
-                        emoji = "🎬" if event['event_type'] == "START" else "🛑"
+                        status = " SUCCESS" if event['success'] else " FAILED"
+                        emoji = "" if event['event_type'] == "START" else ""
 
                         txtfile.write(f"  Event {i:2d}: {emoji} {event['event_type']} at {event_microsec}\n")
                         txtfile.write(
@@ -1451,16 +1223,16 @@ class InstronUDPForwarder:
 
                 txtfile.write("=" * 60 + "\n")
 
-        print(f"📄 TXT Sessions with sync data exported to: {session_path}")
-        print(f"📄 TXT Events with sync data exported to: {event_path}")
+        print(f" TXT Sessions with sync data exported to: {session_path}")
+        print(f" TXT Events with sync data exported to: {event_path}")
 
     def show_session_statistics(self):
         """Show detailed session statistics with sync data"""
         if not self.session_logs:
-            print("📝 No sessions recorded yet!")
+            print(" No sessions recorded yet!")
             return
 
-        print("\n📊 FORWARDER SESSION STATISTICS WITH CLOCK SYNC")
+        print("\n FORWARDER SESSION STATISTICS WITH CLOCK SYNC")
         print("=" * 55)
 
         total_sessions = len(self.session_logs)
@@ -1468,7 +1240,7 @@ class InstronUDPForwarder:
         total_packets = sum(s.get('final_packets_processed', 0) for s in self.session_logs)
         total_events = sum(s.get('final_events_forwarded', 0) for s in self.session_logs)
 
-        print(f"📈 Summary:")
+        print(f" Summary:")
         print(f"   Total Sessions: {total_sessions}")
         print(f"   Total Runtime: {self.format_duration(total_duration)}")
         print(f"   Total Packets: {total_packets:,}")
@@ -1479,7 +1251,7 @@ class InstronUDPForwarder:
             print(f"   Avg Packets/sec: {total_packets / total_duration:.1f}")
             print(f"   Avg Events/min: {(total_events / total_duration) * 60:.1f}")
 
-        print(f"\n📋 Recent Sessions:")
+        print(f"\n Recent Sessions:")
         print(f"{'ID':<4} {'Start Time':<20} {'Duration':<12} {'Packets':<8} {'Events':<8} {'Sync Offset':<12}")
         print("-" * 75)
 
@@ -1495,7 +1267,7 @@ class InstronUDPForwarder:
 
     def test_udp_broadcast(self):
         """Test UDP broadcasting with logging and sync data"""
-        print("🧪 TESTING UDP BROADCAST WITH LOGGING & SYNC")
+        print(" TESTING UDP BROADCAST WITH LOGGING & SYNC")
         print("-" * 45)
 
         # Start a test session
@@ -1507,12 +1279,12 @@ class InstronUDPForwarder:
         for event in test_events:
             timestamp = datetime.now()
             self.send_trigger(event, timestamp)
-            print(f"📡 Sent test {event} event with sync data")
+            print(f" Sent test {event} event with sync data")
             time.sleep(1)
 
-        print("✅ UDP test complete")
-        print("📞 Check camera computer for received messages with sync data")
-        print("📝 Events logged in current session")
+        print(" UDP test complete")
+        print(" Check camera computer for received messages with sync data")
+        print(" Events logged in current session")
 
     def manual_trigger(self):
         """Manually send triggers for testing with logging and sync data"""
@@ -1521,15 +1293,13 @@ class InstronUDPForwarder:
             self.start_new_forwarding_session()
 
         while True:
-            print("\n🎮 MANUAL TRIGGER MODE (with logging & sync)")
+            print("\n MANUAL TRIGGER MODE (with logging & sync)")
             print("1. Send START")
             print("2. Send STOP")
             print("3. View current session")
-            print("4. Force sync update")
-            print("5. View sync statistics")
-            print("6. Return to main menu")
+            print("4. Return to main menu")
 
-            choice = input("Choice (1-6): ").strip()
+            choice = input("Choice (1-4): ").strip()
 
             if choice == "1":
                 self.send_trigger("START", datetime.now())
@@ -1537,23 +1307,19 @@ class InstronUDPForwarder:
                 self.send_trigger("STOP", datetime.now())
             elif choice == "3":
                 if self.current_session:
-                    print(f"\n📊 Current Session #{self.current_session['session_id']}:")
+                    print(f"\n Current Session #{self.current_session['session_id']}:")
                     print(f"   Started: {self.current_session['start_timestamp_str']}")
                     print(f"   Events sent: {len(self.current_session['events_sent'])}")
                     print(f"   Target: {self.current_session['camera_target']}")
                     print(f"   Sync offset at start: {self.current_session.get('sync_offset_at_start_ms', 0):+.1f}ms")
                 else:
-                    print("📝 No active session")
+                    print(" No active session")
             elif choice == "4":
-                self.force_sync_update()
-            elif choice == "5":
-                self.show_sync_statistics()
-            elif choice == "6":
                 if self.current_session:
                     self.end_forwarding_session()
                 break
             else:
-                print("⚠ Invalid choice")
+                print(" Invalid choice")
 
 
 def main():
@@ -1582,16 +1348,16 @@ def main():
     except Exception:
         pass
 
-    print("🎯 INSTRON UDP FORWARDER WITH ENHANCED LOGGING & CLOCK SYNC")
+    print(" INSTRON UDP FORWARDER WITH ENHANCED LOGGING & CLOCK SYNC")
     print("=" * 65)
-    print("🎬 Play Icon: Forwards Instron button events via UDP")
-    print("📊 Enhanced with session logging, statistics & clock synchronization")
-    print("🕐 Automatic clock sync with camera computer")
-    print("🔄 Ctrl+C in forwarding mode returns to menu")
-    print("🔄 Ctrl+C in menu shuts down app (shows log locations)")
-    print("💻 Install this on the Frame Computer")
+    print(" Play Icon: Forwards Instron button events via UDP")
+    print(" Enhanced with session logging, statistics & remote clock synchronization")
+    print(" Automatic clock sync with camera computer")
+    print(" Ctrl+C in forwarding mode returns to menu")
+    print(" Ctrl+C in menu shuts down app (shows log locations)")
+    print(" Install this on the Frame Computer")
     if os.path.exists("play.ico"):
-        print("🎨 Icon: play.ico loaded")
+        print(" Icon: play.ico loaded")
     print()
 
     forwarder = InstronUDPForwarder()
@@ -1602,18 +1368,15 @@ def main():
     try:
         while not forwarder.app_shutdown_requested:
             print("\nChoose action:")
-            print("  1. Start UDP Forwarding (Ctrl+C returns to menu)")
-            print("🧪 2. Test UDP Broadcast")
-            print("🎮 3. Manual Trigger Mode")
-            print("🔌 4. Check Network Interface")
-            print("📊 5. View Session Statistics")
-            print("📁 6. Export Detailed Logs")
-            print("🕐 7. Force Sync Update")
-            print("📈 8. View Sync Statistics")
-            print("🪟 9. Show Sync Status Window")  # NEW OPTION
-            print("🚪 0. Exit (shows log file locations)")
+            print(" 1. Start UDP Forwarding (Ctrl+C returns to menu)")
+            print(" 2. Test UDP Broadcast")
+            print(" 3. Manual Trigger Mode")
+            print(" 4. Check Network Interface")
+            print(" 5. View Session Statistics")
+            print(" 6. Export Detailed Logs")
+            print(" 0. Exit (shows log file locations)")
 
-            choice = input("\nChoice (0-9): ").strip()
+            choice = input("\nChoice (0-6): ").strip()
 
             if choice == "1":
                 forwarder.start_forwarding()
@@ -1628,9 +1391,9 @@ def main():
             elif choice == "4":
                 interface = forwarder.find_instron_interface()
                 if interface:
-                    print(f"✅ Found interface: {interface}")
+                    print(f" Found interface: {interface}")
                 else:
-                    print("⚠ No Instron interface detected")
+                    print(" No Instron interface detected")
 
             elif choice == "5":
                 forwarder.show_session_statistics()
@@ -1638,32 +1401,22 @@ def main():
             elif choice == "6":
                 forwarder.export_detailed_logs()
 
-            elif choice == "7":
-                forwarder.force_sync_update()
-
-            elif choice == "8":
-                forwarder.show_sync_statistics()
-
-            elif choice == "9":  # NEW: Show sync status window
-                print("🪟 Opening sync status window...")
-                forwarder.show_sync_status_window()
-
             elif choice == "0":
-                print("🔄 Exiting application...")
+                print(" Exiting application...")
                 forwarder.show_final_log_locations()
                 break
 
             else:
-                print("⚠ Invalid choice")
+                print(" Invalid choice")
 
             if not forwarder.app_shutdown_requested and not forwarder.forwarding_interrupted:
                 input("\nPress Enter to continue...")
 
     except KeyboardInterrupt:
-        print("\n🔄 Exiting application...")
+        print("\n Exiting application...")
         forwarder.show_final_log_locations()
     except Exception as e:
-        print(f"⚠ Application error: {e}")
+        print(f" Application error: {e}")
         forwarder.show_final_log_locations()
 
 

@@ -107,7 +107,7 @@ class UniversalEmojiRemover:
                 with open(file_path, 'w', encoding='utf-8') as f:
                     f.write(cleaned_content)
                 self.files_modified += 1
-                print(f"✓ Modified: {file_path}")
+                print(f" Modified: {file_path}")
             else:
                 print(f"- No emojis found: {file_path}")
 
@@ -115,7 +115,7 @@ class UniversalEmojiRemover:
             return True
 
         except Exception as e:
-            print(f"✗ Error processing {file_path}: {e}")
+            print(f" Error processing {file_path}: {e}")
             return False
 
     def process_directory(self, directory_path, file_extensions=None, recursive=True):
@@ -125,7 +125,7 @@ class UniversalEmojiRemover:
 
         directory = Path(directory_path)
         if not directory.exists():
-            print(f"✗ Directory does not exist: {directory_path}")
+            print(f" Directory does not exist: {directory_path}")
             return False
 
         # Find all matching files
@@ -174,13 +174,13 @@ def main():
 Examples:
   # Remove emojis from a single file
   python universal_emoji_remover.py -f myfile.py
-  
+
   # Remove emojis from all Python files in current directory
   python universal_emoji_remover.py -d . -e .py
-  
+
   # Remove emojis from all Python and JavaScript files recursively
   python universal_emoji_remover.py -d /path/to/project -e .py .js -r
-  
+
   # Remove emojis from specific file types in multiple directories
   python universal_emoji_remover.py -d dir1 dir2 dir3 -e .py .js .ts
         """
@@ -214,7 +214,7 @@ Examples:
     # Create remover instance
     remover = UniversalEmojiRemover()
 
-    print("🧹 Universal Emoji Remover")
+    print(" Universal Emoji Remover")
     print("="*40)
 
     if args.dry_run:
@@ -241,9 +241,9 @@ Examples:
     remover.print_statistics()
 
     if success:
-        print("\n✅ Emoji removal completed successfully!")
+        print("\n Emoji removal completed successfully!")
     else:
-        print("\n⚠️ Emoji removal completed with some errors.")
+        print("\n Emoji removal completed with some errors.")
         sys.exit(1)
 
 if __name__ == "__main__":
