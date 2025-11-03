@@ -709,6 +709,15 @@ class UDPTriggeredClickTimerWithLogging:
         # Auto-click state
         self.auto_click_enabled = False
 
+        # Loop click state
+        self.loop_enabled = False
+        self.loop_interval = 15.0  # Default interval in seconds
+        self.loop_thread = None
+        self.loop_stop_event = threading.Event()
+        self.loop_click_position = None
+        self.loop_click_type = None  # START or STOP
+        self.loop_click_count = 0
+
         # Disable pyautogui failsafe
         pyautogui.FAILSAFE = False
 
@@ -774,6 +783,7 @@ class UDPTriggeredClickTimerWithLogging:
         self.create_compact_udp_section()
         self.create_compact_position_section()
         self.create_compact_auto_click_section()
+        self.create_compact_loop_click_section()
         self.create_compact_session_section()
         self.create_compact_status_section()
 
@@ -936,6 +946,58 @@ class UDPTriggeredClickTimerWithLogging:
         self.auto_status_label = tk.Label(auto_frame, text="Auto-click disabled",
                                           bg="#f0f0f0", fg="#666", font=("Arial", 12))
         self.auto_status_label.pack(pady=1)
+
+    def create_compact_loop_click_section(self):
+        """Loop click section for repeated automated clicks"""
+        loop_frame = tk.LabelFrame(self.scrollable_frame, text=" Loop Click",
+                                   font=("Arial", 12, "bold"), bg="#f0f0f0",
+                                   padx=5, pady=3)
+        loop_frame.pack(pady=3, padx=10, fill="x")
+
+        # Click type selection
+        type_frame = tk.Frame(loop_frame, bg="#f0f0f0")
+        type_frame.pack(pady=2, fill="x")
+
+        tk.Label(type_frame, text="Click Type:", bg="#f0f0f0", font=("Arial", 12, "bold")).pack(side=tk.LEFT)
+
+        self.loop_click_type_var = tk.StringVar(value="START")
+
+        tk.Radiobutton(type_frame, text="START", variable=self.loop_click_type_var, value="START",
+                       bg="#f0f0f0", font=("Arial", 12)).pack(side=tk.LEFT, padx=5)
+        tk.Radiobutton(type_frame, text="STOP", variable=self.loop_click_type_var, value="STOP",
+                       bg="#f0f0f0", font=("Arial", 12)).pack(side=tk.LEFT, padx=5)
+
+        # Interval input
+        interval_frame = tk.Frame(loop_frame, bg="#f0f0f0")
+        interval_frame.pack(pady=2, fill="x")
+
+        tk.Label(interval_frame, text="Interval (s):", bg="#f0f0f0", font=("Arial", 12)).pack(side=tk.LEFT)
+
+        self.loop_interval_var = tk.StringVar(value="15.0")
+        self.loop_interval_entry = tk.Entry(interval_frame, textvariable=self.loop_interval_var,
+                                            font=("Arial", 12), width=10)
+        self.loop_interval_entry.pack(side=tk.LEFT, padx=5)
+
+        # Control buttons
+        button_frame = tk.Frame(loop_frame, bg="#f0f0f0")
+        button_frame.pack(pady=2, fill="x")
+
+        self.loop_start_button = tk.Button(button_frame, text=" Start Loop",
+                                           command=self.start_loop_click,
+                                           bg="#2196F3", fg="white", font=("Arial", 11, "bold"),
+                                           state="disabled")
+        self.loop_start_button.pack(side=tk.LEFT, padx=2, fill="x", expand=True)
+
+        self.loop_stop_button = tk.Button(button_frame, text=" Stop Loop",
+                                          command=self.stop_loop_click,
+                                          bg="#f44336", fg="white", font=("Arial", 11, "bold"),
+                                          state="disabled")
+        self.loop_stop_button.pack(side=tk.LEFT, padx=2, fill="x", expand=True)
+
+        # Status label
+        self.loop_status_label = tk.Label(loop_frame, text="Loop disabled",
+                                          bg="#f0f0f0", fg="#666", font=("Arial", 11))
+        self.loop_status_label.pack(pady=2)
 
     def create_compact_session_section(self):
         """Compact session logging section"""
@@ -2333,6 +2395,20 @@ class UDPTriggeredClickTimerWithLogging:
         elif not has_required_positions or not self.udp_listening:
             self.auto_click_button.config(state="disabled")
 
+        # Update loop-click button state
+        loop_mode = self.loop_click_type_var.get()
+        loop_has_position = False
+        
+        if loop_mode == "START" and self.start_click_position:
+            loop_has_position = True
+        elif loop_mode == "STOP" and self.stop_click_position:
+            loop_has_position = True
+        
+        if loop_has_position and not self.loop_enabled:
+            self.loop_start_button.config(state="normal")
+        elif not loop_has_position or self.loop_enabled:
+            self.loop_start_button.config(state="disabled")
+
         self.root.after(100, self.update_displays)
 
     # ==================== ENHANCED EXPORT METHODS WITH SYNC ====================
@@ -2573,8 +2649,124 @@ Session #{session['session_id']} (Enhanced with Clock Sync):
 
         text_widget.config(state=tk.DISABLED)  # Make read-only
 
+    def start_loop_click(self):
+        """Start loop clicking at specified interval"""
+        try:
+            # Get the selected click type
+            click_type = self.loop_click_type_var.get()
+            
+            # Determine the position to use
+            if click_type == "START":
+                self.loop_click_position = self.start_click_position
+            else:  # STOP
+                self.loop_click_position = self.stop_click_position
+            
+            # Check if position is set
+            if not self.loop_click_position:
+                messagebox.showerror("Loop Click", f"Please set {click_type} position first!")
+                return
+            
+            # Get and validate interval
+            try:
+                interval = float(self.loop_interval_var.get())
+                if interval <= 0:
+                    raise ValueError("Interval must be positive")
+            except ValueError as e:
+                messagebox.showerror("Loop Click", f"Invalid interval: {str(e)}")
+                return
+            
+            # Store interval and click type
+            self.loop_interval = interval
+            self.loop_click_type = click_type
+            self.loop_click_count = 0
+            
+            # Reset stop event
+            self.loop_stop_event.clear()
+            self.loop_enabled = True
+            
+            # Start worker thread
+            self.loop_thread = threading.Thread(target=self._loop_click_worker, daemon=True)
+            self.loop_thread.start()
+            
+            # Update UI
+            self.loop_start_button.config(state="disabled")
+            self.loop_stop_button.config(state="normal")
+            self.loop_status_label.config(text=f"Loop active: {click_type} @ {interval}s interval", fg="#4CAF50")
+            
+            print(f" Loop click started: {click_type} position every {interval} seconds")
+            
+        except Exception as e:
+            messagebox.showerror("Loop Click Error", str(e))
+            print(f" Loop click error: {e}")
+
+    def stop_loop_click(self):
+        """Stop the loop clicking"""
+        self.loop_enabled = False
+        self.loop_stop_event.set()
+        
+        # Update UI
+        self.loop_start_button.config(state="normal")
+        self.loop_stop_button.config(state="disabled")
+        
+        if self.loop_click_count > 0:
+            self.loop_status_label.config(text=f"Loop stopped - {self.loop_click_count} clicks executed", fg="#FF9800")
+        else:
+            self.loop_status_label.config(text="Loop disabled", fg="#666")
+        
+        print(f" Loop click stopped after {self.loop_click_count} clicks")
+
+    def _loop_click_worker(self):
+        """Background worker for loop clicking"""
+        try:
+            while self.loop_enabled and not self.loop_stop_event.is_set():
+                try:
+                    # Wait for interval or until stop is requested
+                    if self.loop_stop_event.wait(timeout=self.loop_interval):
+                        # Stop event was set, exit
+                        break
+                    
+                    # Perform the click
+                    if self.loop_click_position:
+                        pre_click_time = time.time()
+                        
+                        # Execute click
+                        pyautogui.click(self.loop_click_position[0], self.loop_click_position[1])
+                        
+                        post_click_time = time.time()
+                        click_duration = (post_click_time - pre_click_time) * 1000  # ms
+                        
+                        self.loop_click_count += 1
+                        
+                        # Log click with sync information
+                        sync_offset = self.sync_manager.time_offset * 1000 if hasattr(self, 'sync_manager') else 0
+                        
+                        # Update status label with current count
+                        self.root.after(0, lambda: self.loop_status_label.config(
+                            text=f"Loop running: {self.loop_click_count} clicks | {click_duration:.2f}ms | sync: {sync_offset:+.1f}ms",
+                            fg="#4CAF50"
+                        ))
+                        
+                        print(f" Loop click #{self.loop_click_count}: {self.loop_click_type} @ {self.loop_click_position} ({click_duration:.2f}ms, sync offset: {sync_offset:+.1f}ms)")
+                    
+                except Exception as e:
+                    print(f" Loop click error on iteration {self.loop_click_count + 1}: {e}")
+                    # Continue looping despite errors
+                    continue
+                    
+        except Exception as e:
+            print(f" Loop worker error: {e}")
+        finally:
+            # Cleanup
+            self.loop_enabled = False
+            if self.loop_stop_event:
+                self.loop_stop_event.set()
+
     def cleanup(self):
         """Cleanup when closing application"""
+        # Stop loop if running
+        if self.loop_enabled:
+            self.stop_loop_click()
+        
         # End any active session before closing
         if self.current_session:
             self.end_current_session(trigger_type="APP_CLOSE")
@@ -2846,7 +3038,6 @@ def main():
 
     root.protocol("WM_DELETE_WINDOW", on_closing)
     root.mainloop()
-
 
 if __name__ == "__main__":
     main()
